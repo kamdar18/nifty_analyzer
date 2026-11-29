@@ -31,6 +31,7 @@ import requests
 from notify import load_env, telegram
 load_env()   # .env file (server mate) - Windows ma setx vaala variable pan chale
 
+import dhan_token
 import nifty_analyzer as v1
 import nifty_analyzer_v2 as v2
 import backtest_options as bo
@@ -83,8 +84,25 @@ def sleep_to_next_minute():
     time.sleep(max((nxt - n).total_seconds(), 1))
 
 
+_last_refresh = [0.0]
+
+
+_last_sync = [0.0]
+
+
 def post(path, body):
+    # Nivesh mode: dar minute Nivesh nu taazu token vaancho (Nivesh RenewToken kare to pan chale)
+    if dhan_token.nivesh_token.configured() and time.time() - _last_sync[0] > 60:
+        _last_sync[0] = time.time()
+        dhan_token.generate_token(notify_on_fail=False)
     r = requests.post(f"{v1.DHAN_BASE}{path}", headers=v1._headers(), json=body, timeout=20)
+    if r.status_code in (401, 403) and dhan_token.can_auto() and time.time() - _last_refresh[0] > 120:
+        _last_refresh[0] = time.time()
+        log("Token kaam nathi kartu - navu token auto-generate karu chhu...")
+        if dhan_token.generate_token():
+            log("Navu token malyu.")
+            telegram("NIFTY bot: Dhan token expire thayu hatu, navu token jaate banavyu.")
+            r = requests.post(f"{v1.DHAN_BASE}{path}", headers=v1._headers(), json=body, timeout=20)
     if r.status_code in (401, 403):
         msg = "Dhan ACCESS TOKEN expire / khotu chhe. Navu token set karo ane fari chalavo."
         telegram("NIFTY bot STOP: " + msg)
@@ -291,6 +309,11 @@ def day_summary(st):
 
 # ------------------------------------------------------------------ main loop
 def main():
+    if dhan_token.can_auto():
+        if dhan_token.generate_token():
+            log("Dhan token taiyar (" + ("Nivesh mathi" if dhan_token.nivesh_token.configured() else "PIN + TOTP") + ").")
+        else:
+            log("Token auto-generate na thayu - .env vaalu junu token vapru chhu.")
     v1._headers()   # token check
     n = now_ist()
     if n.weekday() >= 5:

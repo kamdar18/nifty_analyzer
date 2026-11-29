@@ -79,12 +79,27 @@ Have bot **Mon-Fri 9:10 IST** e jaate chalu thashe, 3:31 e band. Laptop chalu ra
 
 ## 4. Roj nu kaam
 
-**Dhan token expire thay tyare** (Telegram par "token expire" message aavshe):
+**Dhan token - Nivesh mathi (aa server par):** Nivesh (trade-pilot) token ne RenewToken thi
+jaate taazu rakhe chhe. Bot e j token Nivesh na DB mathi vaanche chhe - potanu token nathi banavto.
+`.env` ma:
+```
+NIVESH_ENV=/root/trade-pilot/backend/.env
+NIVESH_DB=/root/trade-pilot/backend/data/dev.sqlite3
+```
+Test: `/opt/nifty_analyzer/venv/bin/python /opt/nifty_analyzer/nivesh_token.py`
+(Nivesh na hoy tyare bijo rasto: `DHAN_PIN` + `DHAN_TOTP_SECRET` - pan Nivesh sathe banne ek sathe NA vaparo.)
+
+**Dhan token - AUTOMATIC (bhalaman):** `.env` ma `DHAN_PIN` ane `DHAN_TOTP_SECRET` bharo.
+Pachhi bot roj 9:10 e ane token expire thay tyare jaate navu token banave chhe.
+TOTP setup: web.dhan.co -> My Profile -> Access DhanHQ APIs -> Setup TOTP -> Add TOTP.
+QR code sathe je **secret key** dekhay e `DHAN_TOTP_SECRET` chhe (QR Google Authenticator ma pan scan karo).
+Test: `sudo -u nifty /opt/nifty_analyzer/venv/bin/python /opt/nifty_analyzer/dhan_token.py`
+
+**Haath thi token** (auto kaam na kare to, Telegram par message aavshe):
 ```
 ssh root@SERVER_IP
 nifty-token NAVU_TOKEN
 ```
-(Market chalu hoy to bot pan fari chalu thai jaay chhe.)
 
 **Server par upyogi command:**
 ```
@@ -105,4 +120,3 @@ bash /opt/nifty_analyzer/deploy/update_code.sh
 
 `.env.example` ni copy `.env` banavo (ke `setx DHAN_CLIENT_ID ...`), pachhi `run_paper.bat`.
 Server ane laptop banne par ek sathe na chalavo - Telegram ma double message aavshe.
-"# nifty_analyzer" 

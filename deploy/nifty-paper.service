@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=nifty
+User=root
 WorkingDirectory=/opt/nifty_analyzer
 ExecStart=/opt/nifty_analyzer/venv/bin/python /opt/nifty_analyzer/paper_trade.py
 Restart=on-failure
