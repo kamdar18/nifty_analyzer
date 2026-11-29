@@ -105,3 +105,4 @@ bash /opt/nifty_analyzer/deploy/update_code.sh
 
 `.env.example` ni copy `.env` banavo (ke `setx DHAN_CLIENT_ID ...`), pachhi `run_paper.bat`.
 Server ane laptop banne par ek sathe na chalavo - Telegram ma double message aavshe.
+"# nifty_analyzer" 
