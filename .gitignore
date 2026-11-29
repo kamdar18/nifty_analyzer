@@ -1,0 +1,16 @@
+# secrets - KYAREY GitHub par na mukvu
+.env
+
+# python
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# data / output (moti files, dar machine par alag)
+cache_*.pkl
+*.pkl
+trades_*.csv
+paper_trades.csv
+paper_log.txt
+paper_state.json
