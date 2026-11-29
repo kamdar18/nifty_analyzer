@@ -14,3 +14,6 @@ trades_*.csv
 paper_trades.csv
 paper_log.txt
 paper_state.json
+
+# Dhan token vaali file - KYAREY GitHub par nahi
+dhan_config.json

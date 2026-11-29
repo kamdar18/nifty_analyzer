@@ -40,6 +40,11 @@ SCORE_THRESHOLD = 3
 
 # ---------------------------------------------------------------- Dhan data
 def _headers():
+    try:  # .env file (aa j folder ma) hoy to e vaancho
+        from notify import load_env
+        load_env()
+    except Exception:
+        pass
     cid = os.environ.get("DHAN_CLIENT_ID")
     tok = os.environ.get("DHAN_ACCESS_TOKEN")
     if not cid or not tok:
