@@ -43,6 +43,10 @@ ENTRY_FROM, ENTRY_TO = bo.INTRA_ENTRY_FROM, bo.INTRA_ENTRY_TO     # 9:30 - 14:30
 EXIT_AT = bo.INTRA_EXIT                                            # 15:15
 MARKET_OPEN, MARKET_CLOSE = dt.time(9, 15), dt.time(15, 31)
 BAR_MIN = 15
+# 1 lot ma adhi qty vechi na shakay:
+#   "lock_t1" = T1 aave tyare SL T1 par, pachhi T2 par akho lot vecho (ke niche aave to T1 par)
+#   "half"    = 2+ lot mate: T1 par adhi qty, baaki SL cost par
+EXIT_MODE = "lock_t1"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TRADES_CSV = os.path.join(HERE, "paper_trades.csv")
@@ -244,19 +248,27 @@ def manage(st):
     bid = o.get("top_bid_price") or ltp
     t = now_ist().time()
 
+    t1_done = p.get("t1_hit", False) or p["booked"] is not None
     if ltp <= p["stop"]:
-        return close_trade(st, min(bid, p["stop"]) if bid > 0 else p["stop"],
-                           "SL" if p["booked"] is None else "T1+cost")
-    if p["booked"] is None and ltp >= p["t1"]:
-        p["booked"] = round(bid if bid > 0 else ltp, 2)
-        p["stop"] = p["buy"]
+        why = "SL" if not t1_done else ("T1-lock" if EXIT_MODE == "lock_t1" else "T1+cost")
+        return close_trade(st, min(bid, p["stop"]) if bid > 0 else p["stop"], why)
+    if not t1_done and ltp >= p["t1"]:
+        p["t1_hit"] = True
+        if EXIT_MODE == "half":
+            p["booked"] = round(bid if bid > 0 else ltp, 2)
+            p["stop"] = p["buy"]
+            msg = f"Adhi qty {p['booked']:.2f} par book. SL have cost {p['buy']:.2f}"
+        else:
+            p["stop"] = p["t1"]
+            msg = f"Kai vechyu nathi. SL have T1 {p['t1']:.2f} par (nafo pakko). T2 {p['t2']:.2f} sudhi rakhiye."
         save_state(st)
-        telegram(f"T1 HIT {p['name']}\nAdhi qty {p['booked']:.2f} par book. SL have cost {p['buy']:.2f}")
-        log(f"T1 HIT  {p['name']}  adhi qty {p['booked']:.2f} par book. Baaki SL cost {p['buy']:.2f} par.")
-    if p["booked"] is not None and ltp >= p["t2"]:
+        telegram(f"T1 HIT {p['name']}\n{msg}")
+        log(f"T1 HIT  {p['name']}  {msg}")
+        t1_done = True
+    if t1_done and ltp >= p["t2"]:
         return close_trade(st, bid if bid > 0 else ltp, "T2")
     if t >= EXIT_AT:
-        return close_trade(st, bid if bid > 0 else ltp, "T1+EOD" if p["booked"] else "EOD")
+        return close_trade(st, bid if bid > 0 else ltp, "T1+EOD" if t1_done else "EOD")
 
 
 def close_trade(st, exit_p, why):

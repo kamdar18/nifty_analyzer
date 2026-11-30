@@ -52,6 +52,14 @@ SETUPS = {
     "F_intra15_adx":   dict(tf="15",    delta=0.55, min_dte=1, sl_cap=40, rr=(2, 3), adx=22,   cooldown=4, max_hold=None),
     "G_intra15_dte2":  dict(tf="15",    delta=0.55, min_dte=2, sl_cap=40, rr=(2, 3), adx=None, cooldown=4, max_hold=None),
     "H_intra15_adx_dte2": dict(tf="15", delta=0.55, min_dte=2, sl_cap=40, rr=(2, 3), adx=22,   cooldown=4, max_hold=None),
+    # 1 LOT vaala exit (adhi qty vechi na shakay)
+    "E_1lot_T1":       dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, rr=(2, 3), adx=None, cooldown=4, max_hold=None, exit_mode="t1_all"),
+    "E_1lot_lockT1":   dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, rr=(2, 3), adx=None, cooldown=4, max_hold=None, exit_mode="lock_t1"),
+    "E_1lot_cost":     dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, rr=(2, 3), adx=None, cooldown=4, max_hold=None, exit_mode="cost_full"),
+    # E jevu j, fakt premium SL cap nano
+    "E_intra15_sl30":  dict(tf="15",    delta=0.55, min_dte=1, sl_cap=30, rr=(2, 3), adx=None, cooldown=4, max_hold=None),
+    "E_intra15_sl25":  dict(tf="15",    delta=0.55, min_dte=1, sl_cap=25, rr=(2, 3), adx=None, cooldown=4, max_hold=None),
+    "E_intra15_sl20":  dict(tf="15",    delta=0.55, min_dte=1, sl_cap=20, rr=(2, 3), adx=None, cooldown=4, max_hold=None),
     "I_intra5":        dict(tf="5",     delta=0.55, min_dte=1, sl_cap=40, rr=(2, 3), adx=None, cooldown=12, max_hold=None),
     "J_intra5_adx":    dict(tf="5",     delta=0.55, min_dte=1, sl_cap=40, rr=(2, 3), adx=22,   cooldown=12, max_hold=None),
 }
@@ -222,27 +230,36 @@ def manage(B, j0, side, k, iv, opt, expiry, buy, sl_p, t1_p, t2_p, rng, intra, c
         if intra and d != start_date:   # intraday: same divas ma j exit
             j -= 1
             return price(B.close[j], k, days_to(pd.Timestamp(B.ts[j]), expiry), iv, opt), \
-                ("T1+EOD" if booked else "EOD"), j, booked
+                ("T1+EOD" if phase == 2 else "EOD"), j, booked
         bar_end = (B.ts[j] + dt.timedelta(minutes=B.minutes)) if intra else \
             dt.datetime.combine(d, dt.time(15, 30))
         T = days_to(pd.Timestamp(bar_end), expiry)
         fav, adv = (B.high[j], B.low[j]) if side == 1 else (B.low[j], B.high[j])
+        mode = cfg.get("exit_mode", "half")
         if hit(lvl(stop, T), adv, False):
-            return stop, ("SL" if phase == 1 else "T1+cost"), j, booked
+            return stop, ("SL" if phase == 1 else ("T1-lock" if mode == "lock_t1" else "T1+cost")), j, booked
         tgt = t1_p if phase == 1 else t2_p
         if hit(lvl(tgt, T), fav, True):
             if phase == 1:
-                booked, phase, stop = t1_p, 2, buy
+                if mode == "t1_all":            # 1 lot: akho T1 par
+                    return t1_p, "T1", j, None
+                phase = 2
+                if mode == "half":              # 2+ lot: adhu T1 par, baaki SL cost
+                    booked, stop = t1_p, buy
+                elif mode == "lock_t1":         # 1 lot: SL T1 par, T2 sudhi rakho
+                    stop = t1_p
+                else:                           # cost_full: 1 lot, SL cost par
+                    stop = buy
                 if hit(lvl(t2_p, T), fav, True):
                     return t2_p, "T2", j, booked
                 continue
             return t2_p, "T2", j, booked
         if d == expiry and (not intra or B.ts[j].time() >= INTRA_EXIT):
-            return price(B.close[j], k, 0, iv, opt), ("T1+expiry" if booked else "expiry"), j, booked
+            return price(B.close[j], k, 0, iv, opt), ("T1+expiry" if phase == 2 else "expiry"), j, booked
         if intra and B.ts[j].time() >= INTRA_EXIT:
-            return price(B.close[j], k, T, iv, opt), ("T1+EOD" if booked else "EOD"), j, booked
+            return price(B.close[j], k, T, iv, opt), ("T1+EOD" if phase == 2 else "EOD"), j, booked
         if not intra and cfg["max_hold"] and (j - j0 + 1) >= cfg["max_hold"]:
-            return price(B.close[j], k, T, iv, opt), ("T1+time" if booked else "time"), j, booked
+            return price(B.close[j], k, T, iv, opt), ("T1+time" if phase == 2 else "time"), j, booked
     return None, None, B.n - 1, booked
 
 
@@ -376,7 +393,7 @@ def main():
         tf_data = {}
         for name, cfg in SETUPS.items():
             tf = cfg["tf"]
-            if tf == "daily" or (only and not any(name.startswith(o) for o in only)):
+            if tf == "daily" or (only and not any(name.upper().startswith(o) for o in only)):
                 continue
             if tf not in tf_data:
                 print(f"{tf}-min data lavu chhu...")
