@@ -54,7 +54,7 @@ EXIT_MODE = "lock_t1"
 #   "brk"   = NIFTY signal candle no low (CE) / high (PE) todi chuke
 #   "any"   = confirmation vagar
 # Kayo rakhvo e backtest (R_lock_rev*) na result pachhi nakki karvanu.
-REVERSE_MODE = None
+REVERSE_MODE = "any"     # backtest: +2.86L, PF 1.26, 9/9 quarter nafa ma
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TRADES_CSV = os.path.join(HERE, "paper_trades.csv")
