@@ -35,7 +35,7 @@ import nifty_analyzer_v2 as v2
 from nifty_options import bs_price, RISK_FREE, LOT_SIZE, STRIKE_STEP
 
 VIX_SECURITY_ID = "21"
-IV_SCALE = 0.80               # weekly ATM IV saamanya rite VIX thi ochhu hoy
+IV_SCALE = 1.00               # paper trading ma sacho IV lagbhag VIX jetlo malyo (0.8 vadhu sasto hato)
 BROKERAGE_PER_LOT = 60.0      # Rs. round trip (brokerage + exchange + GST approx)
 SLIPPAGE_PTS = 1.0            # premium points, entry + exit total
 STT_PCT = 0.10                # sell side premium par
@@ -56,6 +56,14 @@ SETUPS = {
     "E_1lot_T1":       dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, rr=(2, 3), adx=None, cooldown=4, max_hold=None, exit_mode="t1_all"),
     "E_1lot_lockT1":   dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, rr=(2, 3), adx=None, cooldown=4, max_hold=None, exit_mode="lock_t1"),
     "E_1lot_cost":     dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, rr=(2, 3), adx=None, cooldown=4, max_hold=None, exit_mode="cost_full"),
+    # ---- RESEARCH: vadhu win rate (najik target) ane reverse (SL pachhi ulṭi baaju)
+    "W_T1at1R":        dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, adx=None, cooldown=4, max_hold=None, rr=(1, 1.5), exit_mode="t1_all"),
+    "W_T1at0.7R":      dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, adx=None, cooldown=4, max_hold=None, rr=(0.7, 1.5), exit_mode="t1_all"),
+    "W_lock1R_2R":     dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, adx=None, cooldown=4, max_hold=None, rr=(1, 2), exit_mode="lock_t1"),
+    "R_lock_rev":      dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, adx=None, cooldown=4, max_hold=None, rr=(2, 3), exit_mode="lock_t1", reverse="any"),
+    "R_lock_revEMA":   dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, adx=None, cooldown=4, max_hold=None, rr=(2, 3), exit_mode="lock_t1", reverse="ema"),
+    "R_W1R_revEMA":    dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, adx=None, cooldown=4, max_hold=None, rr=(1, 1.5), exit_mode="t1_all", reverse="ema"),
+    "R_lock1R_revEMA": dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, adx=None, cooldown=4, max_hold=None, rr=(1, 2), exit_mode="lock_t1", reverse="ema"),
     # E jevu j, fakt premium SL cap nano
     "E_intra15_sl30":  dict(tf="15",    delta=0.55, min_dte=1, sl_cap=30, rr=(2, 3), adx=None, cooldown=4, max_hold=None),
     "E_intra15_sl25":  dict(tf="15",    delta=0.55, min_dte=1, sl_cap=25, rr=(2, 3), adx=None, cooldown=4, max_hold=None),
@@ -264,13 +272,53 @@ def manage(B, j0, side, k, iv, opt, expiry, buy, sl_p, t1_p, t2_p, rng, intra, c
 
 
 def run(df, vix, cfg, start_date, fine=None):
-    """df = signal candles. fine = 1-min Bars (intraday trade management mate, optional)."""
+    """df = signal candles. fine = 1-min Bars (intraday trade management mate, optional).
+    cfg["reverse"]: None | "any" | "ema"  -> SL vaage tyare turant ulṭi baaju no trade (fakt 1-min mode ma)."""
     find_exp = make_expiry_finder(sorted(set(df["date"])))
     intra = cfg["tf"] != "daily"
     S = Bars(df, int(cfg["tf"]) if intra else 0)
     trades = []
     i = max(df.index[df["date"] >= start_date][0], 210)
     n = len(df)
+
+    def get_iv(d):
+        return vix.get(d, vix.get(min(vix, key=lambda x: abs((x - d).days)), 16) if vix else 16) * IV_SCALE
+
+    def trade_once(side, B, j0, entry_ts, sig_row, score, kind):
+        """Ek trade kholi ne bandh kare. Return (why, j) ke None (data puru)."""
+        opt = "ce" if side == 1 else "pe"
+        expiry = find_exp(B.date[j0], cfg["min_dte"])
+        if expiry is None:
+            return None
+        spot = B.open[j0]
+        iv = get_iv(sig_row.date)
+        T0 = days_to(pd.Timestamp(entry_ts), expiry)
+        atm = round(spot / STRIKE_STEP) * STRIKE_STEP
+        k = min((atm + jj * STRIKE_STEP for jj in range(-10, 11)),
+                key=lambda x: abs(abs(bs_delta(spot, x, T0, iv, opt)) - cfg["delta"]))
+        buy = price(spot, k, T0, iv, opt)
+        atr_risk = v1.ATR_SL_MULT * sig_row.atr14
+        sl_p = max(price(spot - side * atr_risk, k, T0, iv, opt), buy * (1 - cfg["sl_cap"] / 100))
+        risk = buy - sl_p
+        t1_p, t2_p = buy + cfg["rr"][0] * risk, buy + cfg["rr"][1] * risk
+        rng = (spot - 6 * atr_risk - 500, spot + 6 * atr_risk + 500)
+        exit_p, why, j, booked = manage(B, j0, side, k, iv, opt, expiry, buy, sl_p, t1_p, t2_p, rng, intra, cfg)
+        if exit_p is None:
+            return None
+        if booked is not None:
+            gross = ((booked - buy) + (exit_p - buy)) / 2
+            sell_avg = (booked + exit_p) / 2
+        else:
+            gross, sell_avg = exit_p - buy, exit_p
+        net = gross - cost_pts(buy, sell_avg)
+        trades.append({"signal_date": sig_row.date,
+                       "entry": str(entry_ts) if intra else str(B.date[j0]),
+                       "exit": str(B.ts[j]) if intra else str(B.date[j]),
+                       "option": f"{expiry} {int(k)} {opt.upper()}", "score": score, "kind": kind,
+                       "buy": round(buy, 1), "exit_prem": round(exit_p, 1), "why": why,
+                       "net_rs_1lot": round(net * LOT_SIZE)})
+        return why, j
+
     while i < n - 1:
         r = df.iloc[i]
         s = v1.score_row(df, i)
@@ -283,56 +331,39 @@ def run(df, vix, cfg, start_date, fine=None):
             et = S.ts[e_i].time()
             if S.date[e_i] != r.date or not (INTRA_ENTRY_FROM <= et <= INTRA_ENTRY_TO):
                 ok = False
-        expiry = find_exp(S.date[e_i], cfg["min_dte"]) if ok else None
-        if not ok or expiry is None:
+        if not ok:
             i += 1
             continue
 
-        opt = "ce" if side == 1 else "pe"
         entry_ts = S.ts[e_i] if intra else dt.datetime.combine(S.date[e_i], dt.time(9, 15))
-        # trade management kaya candles par?
         if intra and fine is not None:
             B, j0 = fine, fine.first_at_or_after(entry_ts)
             if j0 >= fine.n or fine.date[j0] != S.date[e_i]:
                 i += 1
                 continue
-            spot = fine.open[j0]
         else:
-            B, j0, spot = S, e_i, S.open[e_i]
+            B, j0 = S, e_i
+        res = trade_once(side, B, j0, entry_ts, r, s, "main")
+        if res is None:
+            break
+        why, j = res
 
-        iv = vix.get(r.date, vix.get(min(vix, key=lambda d: abs((d - r.date).days)), 16) if vix else 16) * IV_SCALE
-        T0 = days_to(pd.Timestamp(entry_ts), expiry)
-        atm = round(spot / STRIKE_STEP) * STRIKE_STEP
-        k = min((atm + j * STRIKE_STEP for j in range(-10, 11)),
-                key=lambda x: abs(abs(bs_delta(spot, x, T0, iv, opt)) - cfg["delta"]))
-        buy = price(spot, k, T0, iv, opt)
-        atr_risk = v1.ATR_SL_MULT * r.atr14
-        sl_p = max(price(spot - side * atr_risk, k, T0, iv, opt), buy * (1 - cfg["sl_cap"] / 100))
-        risk = buy - sl_p
-        t1_p, t2_p = buy + cfg["rr"][0] * risk, buy + cfg["rr"][1] * risk
-        rng = (spot - 6 * atr_risk - 500, spot + 6 * atr_risk + 500)
+        # ---- REVERSE: SL vaagyo to turant ulṭi baaju (ek j vaar)
+        rev = cfg.get("reverse")
+        if why == "SL" and rev and intra and fine is not None:
+            rj = j + 1
+            if rj < B.n and B.date[rj] == B.date[j] and B.ts[rj].time() <= INTRA_ENTRY_TO:
+                # chhelli PURI thayeli 15-min candle (ATR + EMA200 mate)
+                ci = int(np.searchsorted(S._ts64, np.datetime64(B.ts[rj] - dt.timedelta(minutes=S.minutes)), side="right")) - 1
+                go = ci >= 0 and (rev == "any" or v2.allowed(df, ci, -side))
+                if go:
+                    res2 = trade_once(-side, B, rj, B.ts[rj], df.iloc[ci], -s, "reverse")
+                    if res2 is None:
+                        break
+                    why, j = res2
 
-        exit_p, why, j, booked = manage(B, j0, side, k, iv, opt, expiry, buy, sl_p, t1_p, t2_p, rng, intra, cfg)
-        if exit_p is None:
-            break  # data puru, open trade gano nahi
-
-        if booked is not None:
-            gross = ((booked - buy) + (exit_p - buy)) / 2
-            sell_avg = (booked + exit_p) / 2
-        else:
-            gross = exit_p - buy
-            sell_avg = exit_p
-        net = gross - cost_pts(buy, sell_avg)
-        exit_ts = B.ts[j]
-        trades.append({"signal_date": r.date,
-                       "entry": str(entry_ts) if intra else str(S.date[e_i]),
-                       "exit": str(exit_ts) if intra else str(B.date[j]),
-                       "option": f"{expiry} {int(k)} {opt.upper()}", "score": s,
-                       "buy": round(buy, 1), "exit_prem": round(exit_p, 1), "why": why,
-                       "net_rs_1lot": round(net * LOT_SIZE)})
-        # aagal no signal: exit pachhi na candle thi
         if intra:
-            nxt = S.first_at_or_after(exit_ts + dt.timedelta(minutes=B.minutes) - dt.timedelta(minutes=S.minutes))
+            nxt = S.first_at_or_after(B.ts[j] + dt.timedelta(minutes=B.minutes) - dt.timedelta(minutes=S.minutes))
             i = max(nxt, i + 1)
         else:
             i = j + 1
@@ -355,7 +386,9 @@ def summary(name, t):
             "avg_win": round(w.mean()) if len(w) else 0, "avg_loss": round(l.mean()) if len(l) else 0,
             "total_Rs": int(pnl.sum()),
             "PF": round(w.sum() / abs(l.sum()), 2) if l.sum() != 0 else None,
-            "max_DD_Rs": int((eq - eq.cummax()).min()), "max_loss_streak": mx}
+            "max_DD_Rs": int((eq - eq.cummax()).min()), "max_loss_streak": mx,
+            "rev_trades/Rs": (f"{int((t['kind'] == 'reverse').sum())}/{int(t.loc[t['kind'] == 'reverse', 'net_rs_1lot'].sum())}"
+                              if "kind" in t and (t["kind"] == "reverse").any() else "-")}
 
 
 def main():
