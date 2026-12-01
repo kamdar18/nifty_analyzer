@@ -47,6 +47,14 @@ BAR_MIN = 15
 #   "lock_t1" = T1 aave tyare SL T1 par, pachhi T2 par akho lot vecho (ke niche aave to T1 par)
 #   "half"    = 2+ lot mate: T1 par adhi qty, baaki SL cost par
 EXIT_MODE = "lock_t1"
+# Main trade no SL vaage tyare ulṭo trade (REVERSE) - chart confirm kare to j:
+#   None    = reverse band
+#   "score" = 15-min score juni baaju strong na rahe (CE fail -> score <= 0)
+#   "rsi"   = RSI 50 ni ulṭi baaju
+#   "brk"   = NIFTY signal candle no low (CE) / high (PE) todi chuke
+#   "any"   = confirmation vagar
+# Kayo rakhvo e backtest (R_lock_rev*) na result pachhi nakki karvanu.
+REVERSE_MODE = None
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TRADES_CSV = os.path.join(HERE, "paper_trades.csv")
@@ -197,10 +205,10 @@ def check_signal(st):
         return log(msg + "  -> signal chhe pan entry samay (9:30-14:30) bahar")
     if st["cooldown_until"] and now_ist() < dt.datetime.fromisoformat(st["cooldown_until"]):
         return log(msg + f"  -> SL pachhi cooldown {st['cooldown_until'][11:16]} sudhi")
-    open_trade(st, side, float(bar.atr14), s)
+    open_trade(st, side, float(bar.atr14), s, sig_low=float(bar.low), sig_high=float(bar.high))
 
 
-def open_trade(st, side, atr15, score):
+def open_trade(st, side, atr15, score, kind="main", sig_low=None, sig_high=None):
     opt = "ce" if side == 1 else "pe"
     expiry = get_expiry()
     chain = fetch_chain(expiry)
@@ -227,12 +235,14 @@ def open_trade(st, side, atr15, score):
                  "buy": round(buy, 2), "sl": round(sl_p, 2), "t1": round(t1, 2), "t2": round(t2, 2),
                  "stop": round(sl_p, 2), "booked": None,
                  "real_iv": o.get("implied_volatility"), "model_iv": round(model_iv, 2),
-                 "model_buy": round(model_buy, 2)}
+                 "model_buy": round(model_buy, 2),
+                 "kind": kind, "atr15": atr15, "sig_low": sig_low, "sig_high": sig_high}
     save_state(st)
-    telegram(f"PAPER BUY {st['pos']['name']}\nBuy {buy:.2f}\nSL {sl_p:.2f} | T1 {t1:.2f} | T2 {t2:.2f}\n"
+    tag = "REVERSE BUY" if kind == "reverse" else "PAPER BUY"
+    telegram(f"{tag} {st['pos']['name']}\nBuy {buy:.2f}\nSL {sl_p:.2f} | T1 {t1:.2f} | T2 {t2:.2f}\n"
              f"NIFTY {spot:.1f} | score {score}\n1 lot risk Rs.{risk * LOT_SIZE:,.0f}")
     log("*" * 60)
-    log(f"PAPER BUY  {st['pos']['name']}  @ {buy:.2f}   (NIFTY {spot:.1f}, score {score})")
+    log(f"{tag}  {st['pos']['name']}  @ {buy:.2f}   (NIFTY {spot:.1f}, score {score})")
     log(f"           SL {sl_p:.2f} | T1 {t1:.2f} | T2 {t2:.2f}   1 lot risk Rs.{risk * LOT_SIZE:,.0f}")
     log(f"           real IV {o.get('implied_volatility')} vs model IV {model_iv:.1f} | model premium {model_buy:.2f}")
     log("*" * 60)
@@ -251,7 +261,7 @@ def manage(st):
     t1_done = p.get("t1_hit", False) or p["booked"] is not None
     if ltp <= p["stop"]:
         why = "SL" if not t1_done else ("T1-lock" if EXIT_MODE == "lock_t1" else "T1+cost")
-        return close_trade(st, min(bid, p["stop"]) if bid > 0 else p["stop"], why)
+        return close_trade(st, min(bid, p["stop"]) if bid > 0 else p["stop"], why, spot=chain.get("last_price"))
     if not t1_done and ltp >= p["t1"]:
         p["t1_hit"] = True
         if EXIT_MODE == "half":
@@ -271,7 +281,39 @@ def manage(st):
         return close_trade(st, bid if bid > 0 else ltp, "T1+EOD" if t1_done else "EOD")
 
 
-def close_trade(st, exit_p, why):
+def reverse_ok(p, spot):
+    """Chart confirm kare chhe ke ulṭo trade levo? (backtest na reverse_confirm jevu j)"""
+    if REVERSE_MODE == "any":
+        return True
+    if REVERSE_MODE == "brk":
+        if spot is None or p.get("sig_low") is None:
+            return False
+        return spot < p["sig_low"] if p["side"] == 1 else spot > p["sig_high"]
+    df = fetch_15m()
+    if len(df) < 210:
+        return False
+    return bo.reverse_confirm(REVERSE_MODE, df, len(df) - 1, p["side"], df.iloc[-1], spot or 0)
+
+
+def _append_csv(row):
+    if os.path.exists(TRADES_CSV):
+        with open(TRADES_CSV, newline="") as f:
+            header = next(csv.reader(f), [])
+        if header != list(row):          # juni file ma navo column (kind) nathi -> file update
+            old = pd.read_csv(TRADES_CSV)
+            for c in row:
+                if c not in old:
+                    old[c] = "main" if c == "kind" else None
+            old[list(row)].to_csv(TRADES_CSV, index=False)
+    new = not os.path.exists(TRADES_CSV)
+    with open(TRADES_CSV, "a", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(row))
+        if new:
+            w.writeheader()
+        w.writerow(row)
+
+
+def close_trade(st, exit_p, why, spot=None):
     p = st["pos"]
     buy = p["buy"]
     if p["booked"] is not None:
@@ -285,13 +327,9 @@ def close_trade(st, exit_p, why):
            "option": p["name"], "score": p["score"], "nifty_at_entry": p["spot"],
            "buy": buy, "sl": p["sl"], "t1": p["t1"], "t2": p["t2"],
            "t1_booked": p["booked"], "exit": round(exit_p, 2), "why": why, "net_rs_1lot": net,
-           "real_iv": p["real_iv"], "model_iv": p["model_iv"], "model_buy": p["model_buy"]}
-    new = not os.path.exists(TRADES_CSV)
-    with open(TRADES_CSV, "a", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=list(row))
-        if new:
-            w.writeheader()
-        w.writerow(row)
+           "real_iv": p["real_iv"], "model_iv": p["model_iv"], "model_buy": p["model_buy"],
+           "kind": p.get("kind", "main")}
+    _append_csv(row)
     st["day_pnl"] += net
     if why == "SL":
         st["cooldown_until"] = str(now_ist() + dt.timedelta(minutes=CFG["cooldown"] * BAR_MIN))[:19]
@@ -299,6 +337,19 @@ def close_trade(st, exit_p, why):
     save_state(st)
     telegram(f"EXIT {why} {p['name']}\nExit {exit_p:.2f} (buy {buy:.2f})\nP&L 1 lot: Rs.{net:,}\nAaj nu total: Rs.{st['day_pnl']:,}")
     log(f"EXIT {why}  {p['name']}  @ {exit_p:.2f}   P&L 1 lot: Rs.{net:,}   | aaj nu total Rs.{st['day_pnl']:,}")
+
+    # ---- REVERSE: main trade no SL -> chart confirm kare to ulṭo trade (ek j vaar)
+    if (why == "SL" and REVERSE_MODE and p.get("kind", "main") == "main"
+            and now_ist().time() <= ENTRY_TO):
+        try:
+            if reverse_ok(p, spot):
+                st["cooldown_until"] = None
+                log(f"REVERSE: chart confirm ({REVERSE_MODE}) - ulṭo trade lau chhu.")
+                open_trade(st, -p["side"], p.get("atr15") or 0, -p["score"], kind="reverse")
+            else:
+                log(f"REVERSE nahi: chart confirm na karyu ({REVERSE_MODE}).")
+        except Exception as e:
+            log(f"Reverse error: {e}")
 
 
 def day_summary(st):

@@ -62,6 +62,9 @@ SETUPS = {
     "W_lock1R_2R":     dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, adx=None, cooldown=4, max_hold=None, rr=(1, 2), exit_mode="lock_t1"),
     "R_lock_rev":      dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, adx=None, cooldown=4, max_hold=None, rr=(2, 3), exit_mode="lock_t1", reverse="any"),
     "R_lock_revEMA":   dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, adx=None, cooldown=4, max_hold=None, rr=(2, 3), exit_mode="lock_t1", reverse="ema"),
+    "R_lock_revSCORE": dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, adx=None, cooldown=4, max_hold=None, rr=(2, 3), exit_mode="lock_t1", reverse="score"),
+    "R_lock_revRSI":   dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, adx=None, cooldown=4, max_hold=None, rr=(2, 3), exit_mode="lock_t1", reverse="rsi"),
+    "R_lock_revBRK":   dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, adx=None, cooldown=4, max_hold=None, rr=(2, 3), exit_mode="lock_t1", reverse="brk"),
     "R_W1R_revEMA":    dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, adx=None, cooldown=4, max_hold=None, rr=(1, 1.5), exit_mode="t1_all", reverse="ema"),
     "R_lock1R_revEMA": dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, adx=None, cooldown=4, max_hold=None, rr=(1, 2), exit_mode="lock_t1", reverse="ema"),
     # E jevu j, fakt premium SL cap nano
@@ -271,6 +274,24 @@ def manage(B, j0, side, k, iv, opt, expiry, buy, sl_p, t1_p, t2_p, rng, intra, c
     return None, None, B.n - 1, booked
 
 
+def reverse_confirm(mode, df, ci, side, sig_row, spot):
+    """SL pachhi ulṭo trade levo ke nahi - chart confirmation.
+    side = je trade fail thayo te (+1 CE, -1 PE). ci = chhelli puri 15-min candle."""
+    if mode == "any":
+        return True
+    if mode == "ema":       # ulṭi baaju EMA200 sathe hovi joie
+        return v2.allowed(df, ci, -side)
+    if mode == "score":     # 15-min score have juni baaju strong nathi (CE fail -> score <= 0)
+        sc = v1.score_row(df, ci)
+        return sc <= 0 if side == 1 else sc >= 0
+    if mode == "rsi":       # RSI 50 ni ulṭi baaju (CE fail -> RSI < 50)
+        rs = df.rsi14.iloc[ci]
+        return rs < 50 if side == 1 else rs > 50
+    if mode == "brk":       # NIFTY signal candle no low (CE) / high (PE) todi chukyo
+        return spot < sig_row.low if side == 1 else spot > sig_row.high
+    return False
+
+
 def run(df, vix, cfg, start_date, fine=None):
     """df = signal candles. fine = 1-min Bars (intraday trade management mate, optional).
     cfg["reverse"]: None | "any" | "ema"  -> SL vaage tyare turant ulṭi baaju no trade (fakt 1-min mode ma)."""
@@ -355,7 +376,7 @@ def run(df, vix, cfg, start_date, fine=None):
             if rj < B.n and B.date[rj] == B.date[j] and B.ts[rj].time() <= INTRA_ENTRY_TO:
                 # chhelli PURI thayeli 15-min candle (ATR + EMA200 mate)
                 ci = int(np.searchsorted(S._ts64, np.datetime64(B.ts[rj] - dt.timedelta(minutes=S.minutes)), side="right")) - 1
-                go = ci >= 0 and (rev == "any" or v2.allowed(df, ci, -side))
+                go = ci >= 0 and reverse_confirm(rev, df, ci, side, r, B.open[rj])
                 if go:
                     res2 = trade_once(-side, B, rj, B.ts[rj], df.iloc[ci], -s, "reverse")
                     if res2 is None:
