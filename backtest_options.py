@@ -65,6 +65,13 @@ SETUPS = {
     "R_lock_revSCORE": dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, adx=None, cooldown=4, max_hold=None, rr=(2, 3), exit_mode="lock_t1", reverse="score"),
     "R_lock_revRSI":   dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, adx=None, cooldown=4, max_hold=None, rr=(2, 3), exit_mode="lock_t1", reverse="rsi"),
     "R_lock_revBRK":   dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, adx=None, cooldown=4, max_hold=None, rr=(2, 3), exit_mode="lock_t1", reverse="brk"),
+    # PROFIT LOCK: +trigger point par SL buy+lock point par (T1 pehla) - reverse "any" sathe
+    "P_40_15":   dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, adx=None, cooldown=4, max_hold=None, rr=(2, 3), exit_mode="lock_t1", reverse="any", plock=dict(trigger=40, lock=15)),
+    "P_40_25":   dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, adx=None, cooldown=4, max_hold=None, rr=(2, 3), exit_mode="lock_t1", reverse="any", plock=dict(trigger=40, lock=25)),
+    "P_30_10":   dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, adx=None, cooldown=4, max_hold=None, rr=(2, 3), exit_mode="lock_t1", reverse="any", plock=dict(trigger=30, lock=10)),
+    "P_50_30":   dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, adx=None, cooldown=4, max_hold=None, rr=(2, 3), exit_mode="lock_t1", reverse="any", plock=dict(trigger=50, lock=30)),
+    "P_R075_025": dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, adx=None, cooldown=4, max_hold=None, rr=(2, 3), exit_mode="lock_t1", reverse="any", plock=dict(trigger=0.75, lock=0.25, unit="R")),
+    "P_R1_05":   dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, adx=None, cooldown=4, max_hold=None, rr=(2, 3), exit_mode="lock_t1", reverse="any", plock=dict(trigger=1.0, lock=0.5, unit="R")),
     "R_W1R_revEMA":    dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, adx=None, cooldown=4, max_hold=None, rr=(1, 1.5), exit_mode="t1_all", reverse="ema"),
     "R_lock1R_revEMA": dict(tf="15", delta=0.55, min_dte=1, sl_cap=40, adx=None, cooldown=4, max_hold=None, rr=(1, 2), exit_mode="lock_t1", reverse="ema"),
     # E jevu j, fakt premium SL cap nano
@@ -248,7 +255,11 @@ def manage(B, j0, side, k, iv, opt, expiry, buy, sl_p, t1_p, t2_p, rng, intra, c
         fav, adv = (B.high[j], B.low[j]) if side == 1 else (B.low[j], B.high[j])
         mode = cfg.get("exit_mode", "half")
         if hit(lvl(stop, T), adv, False):
-            return stop, ("SL" if phase == 1 else ("T1-lock" if mode == "lock_t1" else "T1+cost")), j, booked
+            if phase == 1:
+                why = "PLOCK" if stop > buy + 1e-9 else "SL"
+            else:
+                why = "T1-lock" if mode == "lock_t1" else "T1+cost"
+            return stop, why, j, booked
         tgt = t1_p if phase == 1 else t2_p
         if hit(lvl(tgt, T), fav, True):
             if phase == 1:
@@ -265,6 +276,13 @@ def manage(B, j0, side, k, iv, opt, expiry, buy, sl_p, t1_p, t2_p, rng, intra, c
                     return t2_p, "T2", j, booked
                 continue
             return t2_p, "T2", j, booked
+        # ---- PROFIT LOCK (T1 pehla): premium buy+trigger sudhi jaay to SL buy+lock par
+        pl = cfg.get("plock")
+        if pl and phase == 1:
+            unit = (buy - sl_p) if pl.get("unit") == "R" else 1.0
+            peak_now = price(fav, k, T, iv, opt)
+            if peak_now >= buy + pl["trigger"] * unit:
+                stop = max(stop, buy + pl["lock"] * unit)
         if d == expiry and (not intra or B.ts[j].time() >= INTRA_EXIT):
             return price(B.close[j], k, 0, iv, opt), ("T1+expiry" if phase == 2 else "expiry"), j, booked
         if intra and B.ts[j].time() >= INTRA_EXIT:
