@@ -17,3 +17,7 @@ paper_state.json
 
 # Dhan token vaali file - KYAREY GitHub par nahi
 dhan_config.json
+
+# video/audio (moti files)
+video_audio.*
+video_text.txt
