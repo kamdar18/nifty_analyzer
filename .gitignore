@@ -21,3 +21,7 @@ dhan_config.json
 # video/audio (moti files)
 video_audio.*
 video_text.txt
+
+# sacha option data (moto)
+opt_hist/
+fetch_opt.log

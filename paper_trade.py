@@ -54,6 +54,11 @@ EXIT_MODE = "lock_t1"
 #   "brk"   = NIFTY signal candle no low (CE) / high (PE) todi chuke
 #   "any"   = confirmation vagar
 # Kayo rakhvo e backtest (R_lock_rev*) na result pachhi nakki karvanu.
+# SL/T1/T2 kya check karvu:
+#   "nifty"   = NIFTY na level par (backtest jevu; option bhav na IV/spread ghoghaat thi vahelu SL nahi)
+#   "premium" = option na bhav par (juni rit)
+STOP_BASIS = "nifty"
+HARD_SL_PCT = 55.0   # suraksha: premium buy thi 55% niche jaay to NIFTY level game te hoy, exit
 REVERSE_MODE = "any"     # backtest: +2.86L, PF 1.26, 9/9 quarter nafa ma
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -236,16 +241,53 @@ def open_trade(st, side, atr15, score, kind="main", sig_low=None, sig_high=None)
                  "stop": round(sl_p, 2), "booked": None,
                  "real_iv": o.get("implied_volatility"), "model_iv": round(model_iv, 2),
                  "model_buy": round(model_buy, 2),
-                 "kind": kind, "atr15": atr15, "sig_low": sig_low, "sig_high": sig_high}
+                 "kind": kind, "atr15": atr15, "sig_low": sig_low, "sig_high": sig_high,
+                 "iv": pr.iv, "offset": pr.offset, "days_left0": pr.days_left, "spot0": spot}
+    p_ = st["pos"]
+    lv = [nifty_level(p_, x) for x in (sl_p, t1, t2)]
+    f_ = lambda v: f"{v:.0f}" if v else "-"
+    lvtxt = f"NIFTY levels: SL {f_(lv[0])} | T1 {f_(lv[1])} | T2 {f_(lv[2])}"
+    p_["lv_txt"] = lvtxt
     save_state(st)
     tag = "REVERSE BUY" if kind == "reverse" else "PAPER BUY"
     telegram(f"{tag} {st['pos']['name']}\nBuy {buy:.2f}\nSL {sl_p:.2f} | T1 {t1:.2f} | T2 {t2:.2f}\n"
-             f"NIFTY {spot:.1f} | score {score}\n1 lot risk Rs.{risk * LOT_SIZE:,.0f}")
+             f"NIFTY {spot:.1f} | score {score}\n{lvtxt}\n1 lot risk Rs.{risk * LOT_SIZE:,.0f}")
     log("*" * 60)
     log(f"{tag}  {st['pos']['name']}  @ {buy:.2f}   (NIFTY {spot:.1f}, score {score})")
     log(f"           SL {sl_p:.2f} | T1 {t1:.2f} | T2 {t2:.2f}   1 lot risk Rs.{risk * LOT_SIZE:,.0f}")
+    log(f"           {lvtxt}  (exit basis: {STOP_BASIS})")
     log(f"           real IV {o.get('implied_volatility')} vs model IV {model_iv:.1f} | model premium {model_buy:.2f}")
     log("*" * 60)
+
+
+def _model_price(p, nifty, days_passed):
+    d0 = p["days_left0"]
+    d = max(d0 - days_passed, 0.0)
+    frac = d / d0 if d0 > 0 else 0.0
+    return max(bs_price(nifty, p["strike"], d / 365, p["iv"], p["opt"]) + p["offset"] * frac, 0.05)
+
+
+def nifty_level(p, prem, days_passed=0.0):
+    """NIFTY kaya level par (model mujab) option premium == prem thay."""
+    side, s0 = p["side"], p["spot0"]
+    g = lambda x: _model_price(p, s0 + side * x, days_passed)   # x vadhe tem premium vadhe
+    lo, hi = -3000.0, 3000.0
+    if g(lo) > prem:
+        return None          # aatlu niche premium model ma aave j nahi
+    if g(hi) < prem:
+        return None
+    for _ in range(50):
+        mid = (lo + hi) / 2
+        if g(mid) < prem:
+            lo = mid
+        else:
+            hi = mid
+    return s0 + side * hi
+
+
+def _days_passed(p):
+    t0 = dt.datetime.fromisoformat(p["entry_time"])
+    return max((now_ist() - t0).total_seconds() / 86400, 0.0)
 
 
 def manage(st):
@@ -259,10 +301,25 @@ def manage(st):
     t = now_ist().time()
 
     t1_done = p.get("t1_hit", False) or p["booked"] is not None
-    if ltp <= p["stop"]:
+    spot = chain.get("last_price")
+    if STOP_BASIS == "nifty" and spot and "iv" in p:
+        dp = _days_passed(p)
+        side = p["side"]
+        lv_stop = nifty_level(p, p["stop"], dp)
+        lv_t1 = nifty_level(p, p["t1"], dp)
+        lv_t2 = nifty_level(p, p["t2"], dp)
+        hit_stop = (lv_stop is not None and side * (spot - lv_stop) <= 0) or \
+                   ltp <= p["buy"] * (1 - HARD_SL_PCT / 100)
+        hit_t1 = lv_t1 is not None and side * (spot - lv_t1) >= 0
+        hit_t2 = lv_t2 is not None and side * (spot - lv_t2) >= 0
+        sl_exit = bid if bid > 0 else ltp
+    else:
+        hit_stop, hit_t1, hit_t2 = ltp <= p["stop"], ltp >= p["t1"], ltp >= p["t2"]
+        sl_exit = min(bid, p["stop"]) if bid > 0 else p["stop"]
+    if hit_stop:
         why = "SL" if not t1_done else ("T1-lock" if EXIT_MODE == "lock_t1" else "T1+cost")
-        return close_trade(st, min(bid, p["stop"]) if bid > 0 else p["stop"], why, spot=chain.get("last_price"))
-    if not t1_done and ltp >= p["t1"]:
+        return close_trade(st, sl_exit, why, spot=spot)
+    if not t1_done and hit_t1:
         p["t1_hit"] = True
         if EXIT_MODE == "half":
             p["booked"] = round(bid if bid > 0 else ltp, 2)
@@ -275,7 +332,7 @@ def manage(st):
         telegram(f"T1 HIT {p['name']}\n{msg}")
         log(f"T1 HIT  {p['name']}  {msg}")
         t1_done = True
-    if t1_done and ltp >= p["t2"]:
+    if t1_done and hit_t2:
         return close_trade(st, bid if bid > 0 else ltp, "T2")
     if t >= EXIT_AT:
         return close_trade(st, bid if bid > 0 else ltp, "T1+EOD" if t1_done else "EOD")
