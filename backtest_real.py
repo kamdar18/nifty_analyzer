@@ -74,7 +74,9 @@ def days_to(ts, expiry):
 
 
 # ------------------------------------------------------------------ one trade
-def run_trade(side, entry_ts, sig_row, book, nifty_hl, find_exp, basis, slip):
+def run_trade(side, entry_ts, sig_row, book, nifty_hl, find_exp, basis, slip, tgt=None):
+    """tgt: None = T1 lock -> T2 (haal ni rit); ("prem", X) = option +X point par aakho lot vecho;
+    ("nifty", X) = NIFTY +X point favour ma jaay tyare aakho lot vecho."""
     opt = "ce" if side == 1 else "pe"
     d = entry_ts.date()
     expiry = find_exp(d, 1)
@@ -130,8 +132,11 @@ def run_trade(side, entry_ts, sig_row, book, nifty_hl, find_exp, basis, slip):
     ser = ser[(ser.index >= entry_ts) & (ser.index.date == d)]
     phase, stop = 1, sl_p
     exit_p = why = exit_ts = None
+    mfe_prem = 0.0
+    mfe_nifty = 0.0
     for ts, b in ser.iterrows():
         T = days_to(ts + dt.timedelta(minutes=1), expiry)
+        hl0 = nifty_hl.get(ts)
         if basis == "premium":
             hit_stop = b.low <= stop
             stop_px = min(stop, b.open) - slip
@@ -153,6 +158,20 @@ def run_trade(side, entry_ts, sig_row, book, nifty_hl, find_exp, basis, slip):
         if hit_stop:
             exit_p, why, exit_ts = stop_px, ("SL" if phase == 1 else "T1-lock"), ts
             break
+        mfe_prem = max(mfe_prem, float(b.high) - buy)
+        if hl0 is not None:
+            mfe_nifty = max(mfe_nifty, side * ((hl0[0] if side == 1 else hl0[1]) - spot))
+        if tgt is not None:
+            if tgt[0] == "prem" and b.high >= buy + tgt[1]:
+                exit_p, why, exit_ts = buy + tgt[1] - slip, "TGT", ts
+                break
+            if tgt[0] == "nifty" and mfe_nifty >= tgt[1]:
+                exit_p, why, exit_ts = float(b.close) - slip, "TGT", ts
+                break
+            if ts.time() >= EXIT_AT:
+                exit_p, why, exit_ts = float(b.close) - slip, "EOD", ts
+                break
+            continue
         if phase == 1 and hit_t1:
             phase, stop = 2, t1
             if hit_t2:
@@ -173,11 +192,12 @@ def run_trade(side, entry_ts, sig_row, book, nifty_hl, find_exp, basis, slip):
     net = (exit_p - buy) * LOT_SIZE - BROKER_RS - exit_p * LOT_SIZE * STT_PCT / 100
     return {"entry": entry_ts, "exit": exit_ts, "option": f"{expiry} {int(k)} {opt.upper()}",
             "buy": round(buy, 2), "sl": round(sl_p, 2), "t1": round(t1, 2), "exit_prem": round(exit_p, 2),
-            "why": why, "net_rs_1lot": round(net)}
+            "why": why, "net_rs_1lot": round(net),
+            "mfe_prem": round(mfe_prem, 1), "mfe_nifty": round(mfe_nifty, 1)}
 
 
 # ------------------------------------------------------------------ strategy loop
-def run(df15, books, nifty_hl, basis="nifty", reverse=True, slip=1.0):
+def run(df15, books, nifty_hl, basis="nifty", reverse=True, slip=1.0, tgt=None):
     find_exp = bo.make_expiry_finder(sorted(set(df15["date"])))
     S = bo.Bars(df15, 15)
     days = set(books)
@@ -198,7 +218,7 @@ def run(df15, books, nifty_hl, basis="nifty", reverse=True, slip=1.0):
             i += 1
             continue
         entry_ts = S.ts[e_i]
-        t = run_trade(side, entry_ts, r, books[r.date], nifty_hl, find_exp, basis, slip)
+        t = run_trade(side, entry_ts, r, books[r.date], nifty_hl, find_exp, basis, slip, tgt)
         if t is None:
             i += 1
             continue
@@ -209,7 +229,7 @@ def run(df15, books, nifty_hl, basis="nifty", reverse=True, slip=1.0):
             rts = t["exit"] + dt.timedelta(minutes=1)
             if rts.time() <= ENTRY_TO:
                 ci = int(np.searchsorted(S._ts64, np.datetime64(rts - dt.timedelta(minutes=15)), side="right")) - 1
-                t2 = run_trade(-side, rts, df15.iloc[ci], books[r.date], nifty_hl, find_exp, basis, slip)
+                t2 = run_trade(-side, rts, df15.iloc[ci], books[r.date], nifty_hl, find_exp, basis, slip, tgt)
                 if t2 is not None:
                     t2.update(kind="reverse", score=-s)
                     trades.append(t2)
@@ -235,8 +255,38 @@ def summary(name, t):
             "+mahina": f"{(m > 0).sum()}/{len(m)}"}
 
 
+def mfe_report(df15, books, nifty_hl):
+    base = run(df15, books, nifty_hl, "premium", False, 1.0)
+    base.to_csv("trades_real_mfe_base.csv", index=False)
+    sl = base[base.why == "SL"]
+    print("\n===== SL vaagya PEHLA trade ketlo nafa ma gayo hato? (sacha bhav) =====")
+    print(f"Kul trades {len(base)}, SL vaala {len(sl)}")
+    for x in (5, 10, 15, 20, 25, 30, 40):
+        print(f"  option +{x:>2} point sudhi gayo: {100 * (sl.mfe_prem >= x).mean():5.1f}% SL trades | "
+              f"{100 * (base.mfe_prem >= x).mean():5.1f}% badha trades")
+    for x in (10, 15, 25, 40):
+        print(f"  NIFTY  +{x:>2} point sudhi gayo: {100 * (sl.mfe_nifty >= x).mean():5.1f}% SL trades | "
+              f"{100 * (base.mfe_nifty >= x).mean():5.1f}% badha trades")
+    res = [summary("haal ni rit (T1 lock->T2)", base)]
+    for rev in (False, True):
+        for slip in (1.0, 2.5):
+            for tg in (("prem", 10), ("prem", 15), ("prem", 20), ("prem", 25), ("prem", 30),
+                       ("nifty", 15), ("nifty", 25), ("nifty", 40)):
+                name = f"{tg[0]}+{tg[1]}{'_rev' if rev else ''}_slip{slip}"
+                print("Backtest", name, "...", flush=True)
+                t = run(df15, books, nifty_hl, "premium", rev, slip, tg)
+                t.to_csv(f"trades_real_{name}.csv", index=False)
+                res.append(summary(name, t))
+    pd.set_option("display.width", 220)
+    print("\n" + "=" * 110)
+    print("JALDI TARGET (aakho lot) - SACHA OPTION BHAV, SL e j (1.5 ATR / max 40%)")
+    print("=" * 110)
+    print(pd.DataFrame(res).to_string(index=False))
+
+
 def main():
-    from_date = dt.date.fromisoformat(sys.argv[1]) if len(sys.argv) > 1 else dt.date(2000, 1, 1)
+    arg = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] != "mfe" else "2000-01-01"
+    from_date = dt.date.fromisoformat(arg)
     books = load_books(from_date)
     if not books:
         sys.exit("opt_hist ma data nathi. Pehla fetch_options_hist.py chalavo.")
@@ -251,6 +301,8 @@ def main():
     one = bo._ist(bo.cached_intraday(d0 - dt.timedelta(days=2), d1 + dt.timedelta(days=1), "1"))
     nifty_hl = {ts.to_pydatetime(): (h, l) for ts, h, l in zip(one["ts"], one["high"], one["low"])}
 
+    if len(sys.argv) > 2 and sys.argv[2] == "mfe" or (len(sys.argv) > 1 and sys.argv[1] == "mfe"):
+        return mfe_report(df15, books, nifty_hl)
     res = []
     for basis in ("premium", "nifty"):
         for rev in (False, True):
