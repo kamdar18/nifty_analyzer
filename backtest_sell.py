@@ -53,14 +53,24 @@ def leg_series(book, opt, k, t0, t1, spot, expiry_days):
     s = s.reindex(idx)
     have = s.close.notna()
     last_iv = s.iv.where(s.iv > 1).ffill().bfill().fillna(15.0)
+    # chhella SACHA bhav vakhte model vs market no farak (offset) - model bhav ne market sathe jodi rakhe
+    obs_close = s.close.ffill()
+    obs_spot = s.spot.where(s.close.notna()).ffill()
+    obs_ts = pd.Series(np.where(have.values, idx, pd.NaT), index=idx).ffill()
     for i in np.where(~have.values)[0]:
         ts = idx[i]
         T = max((expiry_days - (ts - t0).total_seconds() / 86400), 0.001) / 365
-        px = max(bs_price(float(spot.iloc[i]), float(k), T, float(last_iv.iloc[i]), opt), 0.05)
-        s.iloc[i, s.columns.get_loc("open")] = px
-        s.iloc[i, s.columns.get_loc("high")] = px
-        s.iloc[i, s.columns.get_loc("low")] = px
-        s.iloc[i, s.columns.get_loc("close")] = px
+        iv = float(last_iv.iloc[i])
+        px = bs_price(float(spot.iloc[i]), float(k), T, iv, opt)
+        lc, ls, lt = obs_close.iloc[i], obs_spot.iloc[i], obs_ts.iloc[i]
+        if lc == lc and ls == ls and ls > 0 and lt == lt:
+            T0 = max((expiry_days - (lt - t0).total_seconds() / 86400), 0.001) / 365
+            offset = float(lc) - bs_price(float(ls), float(k), T0, iv, opt)
+            px += offset * (T / T0 if T0 > 0 else 0)
+        intrinsic = max(float(spot.iloc[i]) - k, 0) if opt == "ce" else max(k - float(spot.iloc[i]), 0)
+        px = max(px, intrinsic, 0.05)
+        for c in ("open", "high", "low", "close"):
+            s.iloc[i, s.columns.get_loc(c)] = px
     STATS["leg_min"] += len(idx)
     STATS["model_min"] += int((~have).sum())
     return s
