@@ -18,7 +18,7 @@ import numpy as np
 import pandas as pd
 
 from backtest_real import load_books
-from nifty_options import LOT_SIZE
+from nifty_options import LOT_SIZE, bs_price
 
 EXIT_AT = dt.time(15, 15)
 STEP = 50
@@ -28,7 +28,21 @@ OTHER_PCT = 0.05      # exchange + GST + stamp (premium turnover na %), andaaj
 STT_SELL_PCT = 0.10   # sell side premium par
 
 
-def leg_series(book, opt, k, t0, t1):
+STATS = {"leg_min": 0, "model_min": 0, "model_days": set()}
+
+
+def day_spot(book, t0, t1):
+    """Dar minute no NIFTY spot (option data na 'spot' column thi)."""
+    parts = [ser.spot for side in ("ce", "pe") for ser in book[side].values()]
+    sp = pd.concat(parts)
+    sp = sp[(sp.index >= t0) & (sp.index <= t1) & (sp > 0)]
+    sp = sp.groupby(level=0).median()
+    return sp.reindex(pd.date_range(t0, t1, freq="1min")).ffill()
+
+
+def leg_series(book, opt, k, t0, t1, spot, expiry_days):
+    """Leg na 1-min bhav. Strike ATM+-3 window bahar jaay tyare bhav THIJAVVO nahi:
+    sacha NIFTY + chhello IV thi Black-Scholes bhav (ITM/OTM mujab sacho vadhe/ghate)."""
     ser = book[opt].get(float(k))
     if ser is None:
         return None
@@ -36,7 +50,20 @@ def leg_series(book, opt, k, t0, t1):
     if s.empty or s.index[0] > t0 + dt.timedelta(minutes=2):
         return None
     idx = pd.date_range(t0, t1, freq="1min")
-    return s.reindex(idx).ffill()
+    s = s.reindex(idx)
+    have = s.close.notna()
+    last_iv = s.iv.where(s.iv > 1).ffill().bfill().fillna(15.0)
+    for i in np.where(~have.values)[0]:
+        ts = idx[i]
+        T = max((expiry_days - (ts - t0).total_seconds() / 86400), 0.001) / 365
+        px = max(bs_price(float(spot.iloc[i]), float(k), T, float(last_iv.iloc[i]), opt), 0.05)
+        s.iloc[i, s.columns.get_loc("open")] = px
+        s.iloc[i, s.columns.get_loc("high")] = px
+        s.iloc[i, s.columns.get_loc("low")] = px
+        s.iloc[i, s.columns.get_loc("close")] = px
+    STATS["leg_min"] += len(idx)
+    STATS["model_min"] += int((~have).sum())
+    return s
 
 
 def run_day(book, d, cfg):
@@ -54,13 +81,16 @@ def run_day(book, d, cfg):
     if not spot:
         return None
     atm = round(spot / STEP) * STEP
+    sp_series = day_spot(book, t0, t1)
+    # expiry sudhi na divas (andaaj): ATM CE+PE bhav thi IV no use nathi, etle weekly na divas gano
+    exp_days = cfg.get("_exp_days", {}).get(d, 3.0)
     w = cfg.get("wing")
     legs = [("ce", atm, -1), ("pe", atm, -1)]
     if w:
         legs += [("ce", atm + w, +1), ("pe", atm - w, +1)]
     data = []
     for opt, k, sgn in legs:
-        s = leg_series(book, opt, k, t0, t1)
+        s = leg_series(book, opt, k, t0, t1, sp_series, exp_days)
         if s is None:
             return None
         data.append(s)
@@ -70,6 +100,9 @@ def run_day(book, d, cfg):
     exit_px = [None] * len(legs)
     why = "EOD"
 
+    if any(s.close.isna().any() for s in data):
+        return None
+    before = STATS["model_min"]
     for i in range(n):
         last = i == n - 1
         # --- leg SL (fakt vechela legs)
@@ -112,7 +145,9 @@ def run_day(book, d, cfg):
     sold = sum((en if sgn == -1 else ex) for (o, k, sgn), en, ex in zip(legs, entry, exit_px)) * LOT_SIZE
     cost = BROKER_PER_ORDER * 2 * len(legs) + turnover * OTHER_PCT / 100 + sold * STT_SELL_PCT / 100
     credit = sum(-sgn * en for (o, k, sgn), en in zip(legs, entry))
-    return {"date": d, "atm": atm, "spot": round(spot, 1), "credit_pts": round(credit, 1),
+    move = float((sp_series - spot).abs().max())
+    return {"date": d, "atm": atm, "spot": round(spot, 1), "max_move": round(move),
+            "credit_pts": round(credit, 1),
             "why": why, "net_rs_1lot": round(gross - cost)}
 
 
@@ -151,6 +186,15 @@ def main():
     from_date = dt.date.fromisoformat(sys.argv[1]) if len(sys.argv) > 1 else dt.date(2000, 1, 1)
     books = load_books(from_date)
     days = sorted(books)
+    import backtest_options as bo
+    fe = bo.make_expiry_finder(days)
+    exp_days = {}
+    for d in days:
+        e = fe(d, 0)
+        e = fe(d, 1) if e == d else e      # expiry na divase data aagla week nu chhe
+        exp_days[d] = max(((e - d).days if e else 3) + 0.25, 0.25)
+    for cfg in SETUPS.values():
+        cfg["_exp_days"] = exp_days
     print(f"Sacha option data: {len(days)} divas ({days[0]} -> {days[-1]})", flush=True)
     res, all_t = [], {}
     for name, cfg in SETUPS.items():
@@ -173,7 +217,14 @@ def main():
     q = t.groupby(pd.to_datetime(t.date).dt.to_period("Q")).net_rs_1lot.agg(["count", "sum"])
     print(q.to_string())
     print("\nSauthi kharab 5 divas:")
-    print(t.nsmallest(5, "net_rs_1lot")[["date", "spot", "credit_pts", "why", "net_rs_1lot"]].to_string(index=False))
+    print(t.nsmallest(5, "net_rs_1lot")[["date", "spot", "max_move", "credit_pts", "why", "net_rs_1lot"]].to_string(index=False))
+    print(f"\nData nondh: {100 * STATS['model_min'] / max(STATS['leg_min'], 1):.1f}% leg-minute ATM+-3 bahar hata "
+          f"(e Black-Scholes thi ganya, thijavya nahi).")
+    for name in ("IRONFLY_920_noSL", "IRONFLY_920_combo2k"):
+        t = all_t[name]
+        big = t[t.max_move >= 150]
+        print(f"{name}: NIFTY 150+ point chaalyo e divas {len(big)} -> sarerash Rs.{int(big.net_rs_1lot.mean()) if len(big) else 0}, "
+              f"baaki divas sarerash Rs.{int(t[t.max_move < 150].net_rs_1lot.mean())}")
 
 
 if __name__ == "__main__":
