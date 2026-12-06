@@ -25,3 +25,7 @@ video_text.txt
 # sacha option data (moto)
 opt_hist/
 fetch_opt.log
+
+paper_sell_trades.csv
+paper_sell_log.txt
+paper_sell_state.json

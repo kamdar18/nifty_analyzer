@@ -1,0 +1,13 @@
+[Unit]
+Description=NIFTY short straddle PAPER bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/nifty_analyzer
+ExecStart=/opt/nifty_analyzer/venv/bin/python /opt/nifty_analyzer/paper_sell.py
+Restart=on-failure
+RestartSec=60
+RuntimeMaxSec=25200

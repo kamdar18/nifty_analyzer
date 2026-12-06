@@ -1,0 +1,9 @@
+[Unit]
+Description=Start NIFTY straddle paper bot Mon-Fri 09:12 IST
+
+[Timer]
+OnCalendar=Mon..Fri 09:12 Asia/Kolkata
+Persistent=false
+
+[Install]
+WantedBy=timers.target
