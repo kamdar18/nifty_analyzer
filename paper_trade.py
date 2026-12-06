@@ -59,7 +59,21 @@ EXIT_MODE = "lock_t1"
 #   "premium" = option na bhav par (juni rit)
 STOP_BASIS = "nifty"
 HARD_SL_PCT = 55.0   # suraksha: premium buy thi 55% niche jaay to NIFTY level game te hoy, exit
-REVERSE_MODE = "any"     # backtest: +2.86L, PF 1.26, 9/9 quarter nafa ma
+REVERSE_MODE = "any"
+# RUPIYA TRAILING SL (1 lot no nafo): (nafo pahonche, SL kya) ; chhella step pachhi peak - TRAIL_GAP_RS
+TRAIL_STEPS_RS = [(700, 500), (1000, 700), (1200, 900)]
+TRAIL_GAP_RS = 300
+
+
+def trail_lock_rs(peak_rs):
+    """Sauthi uncha nafa (Rs, 1 lot) mujab pakko nafo (Rs) - None etle haju trail nathi."""
+    lock = None
+    for reach, keep in TRAIL_STEPS_RS:
+        if peak_rs >= reach:
+            lock = keep
+    if TRAIL_STEPS_RS and peak_rs > TRAIL_STEPS_RS[-1][0]:
+        lock = max(lock or 0, peak_rs - TRAIL_GAP_RS)
+    return lock     # backtest: +2.86L, PF 1.26, 9/9 quarter nafa ma
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TRADES_CSV = os.path.join(HERE, "paper_trades.csv")
@@ -302,6 +316,27 @@ def manage(st):
 
     t1_done = p.get("t1_hit", False) or p["booked"] is not None
     spot = chain.get("last_price")
+
+    # ---- Rupiya trailing SL (option bhav par)
+    pnl_now = (ltp - p["buy"]) * LOT_SIZE
+    peak = max(p.get("peak_rs", 0.0), pnl_now)
+    if peak > p.get("peak_rs", 0.0):
+        p["peak_rs"] = peak
+        lock = trail_lock_rs(peak)
+        if lock is not None and lock > p.get("trail_lock_rs", -1e9):
+            first = "trail_lock_rs" not in p
+            p["trail_lock_rs"] = lock
+            save_state(st)
+            if first or lock - p.get("trail_msg_rs", 0) >= 200:
+                p["trail_msg_rs"] = lock
+                save_state(st)
+                telegram(f"TRAIL SL {p['name']}\nNafo Rs.{peak:,.0f} sudhi gayo. Have SL = Rs.{lock:,.0f} nafo pakko "
+                         f"(premium {p['buy'] + lock / LOT_SIZE:.2f})")
+                log(f"TRAIL  {p['name']}  peak Rs.{peak:,.0f} -> SL Rs.{lock:,.0f} (premium {p['buy'] + lock / LOT_SIZE:.2f})")
+    lock = p.get("trail_lock_rs")
+    if lock is not None and pnl_now <= lock:
+        return close_trade(st, bid if bid > 0 else ltp, "TRAIL", spot=spot)
+
     if STOP_BASIS == "nifty" and spot and "iv" in p:
         dp = _days_passed(p)
         side = p["side"]

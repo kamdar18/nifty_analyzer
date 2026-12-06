@@ -105,7 +105,7 @@ def run_trade(side, entry_ts, sig_row, book, nifty_hl, find_exp, basis, slip, tg
 
     atr_risk = v1.ATR_SL_MULT * float(sig_row.atr14)
     sl_p = max(model(spot - side * atr_risk, T0), buy * (1 - SL_CAP / 100))
-    if tgt is not None and len(tgt) > 2:      # scalp: nanu fixed SL (option point)
+    if tgt is not None and tgt[0] == "prem" and len(tgt) > 2:      # scalp: nanu fixed SL (option point)
         sl_p = buy - tgt[2]
     risk = buy - sl_p
     t1, t2 = buy + RR[0] * risk, buy + RR[1] * risk
@@ -136,6 +136,8 @@ def run_trade(side, entry_ts, sig_row, book, nifty_hl, find_exp, basis, slip, tg
     exit_p = why = exit_ts = None
     mfe_prem = 0.0
     mfe_nifty = 0.0
+    trail = tgt is not None and tgt[0] == "trail"
+    t_lock = None
     for ts, b in ser.iterrows():
         T = days_to(ts + dt.timedelta(minutes=1), expiry)
         hl0 = nifty_hl.get(ts)
@@ -157,13 +159,26 @@ def run_trade(side, entry_ts, sig_row, book, nifty_hl, find_exp, basis, slip, tg
             hit_t1 = lv_1 is not None and side * (fav - lv_1) >= 0
             hit_t2 = lv_2 is not None and side * (fav - lv_2) >= 0
             t1_px = t2_px = b.close - slip
+        if trail and t_lock is not None and b.low <= buy + t_lock / LOT_SIZE and not hit_stop:
+            exit_p, why, exit_ts = min(buy + t_lock / LOT_SIZE, float(b.open)) - slip, "TRAIL", ts
+            break
         if hit_stop:
             exit_p, why, exit_ts = stop_px, ("SL" if phase == 1 else "T1-lock"), ts
             break
+        if trail:   # aa minute na high thi aagli minute mate trail
+            pk = (float(b.high) - buy) * LOT_SIZE
+            lk = None
+            for reach, keep in tgt[1]:
+                if pk >= reach:
+                    lk = keep
+            if pk > tgt[1][-1][0]:
+                lk = max(lk or 0, pk - tgt[2])
+            if lk is not None:
+                t_lock = max(t_lock if t_lock is not None else -1e9, lk)
         mfe_prem = max(mfe_prem, float(b.high) - buy)
         if hl0 is not None:
             mfe_nifty = max(mfe_nifty, side * ((hl0[0] if side == 1 else hl0[1]) - spot))
-        if tgt is not None:
+        if tgt is not None and not trail:
             if tgt[0] == "prem" and b.high >= buy + tgt[1]:
                 exit_p, why, exit_ts = buy + tgt[1] - slip, "TGT", ts
                 break
@@ -270,6 +285,18 @@ def mfe_report(df15, books, nifty_hl):
         print(f"  NIFTY  +{x:>2} point sudhi gayo: {100 * (sl.mfe_nifty >= x).mean():5.1f}% SL trades | "
               f"{100 * (base.mfe_nifty >= x).mean():5.1f}% badha trades")
     res = [summary("haal ni rit (T1 lock->T2)", base)]
+    TR = ("trail", [(700, 500), (1000, 700), (1200, 900)], 300)
+    for rev in (False, True):
+        for slip in (1.0, 2.5):
+            name = f"TRAIL_700-500_1000-700_1200-900{'_rev' if rev else ''}_slip{slip}"
+            print("Backtest", name, "...", flush=True)
+            t = run(df15, books, nifty_hl, "premium", rev, slip, TR)
+            t.to_csv(f"trades_real_{name}.csv", index=False)
+            res.append(summary(name, t))
+    if len(sys.argv) > 2 and sys.argv[-1] == "trail" or sys.argv[-1] == "trail":
+        pd.set_option("display.width", 220)
+        print(pd.DataFrame(res).to_string(index=False))
+        return
     # SCALP: nano target + nanu SL (option point) - aakho lot
     for rev in (False, True):
         for slip in (1.0, 2.5):
@@ -296,7 +323,7 @@ def mfe_report(df15, books, nifty_hl):
 
 
 def main():
-    arg = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] != "mfe" else "2000-01-01"
+    arg = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] not in ("mfe", "trail") else "2000-01-01"
     from_date = dt.date.fromisoformat(arg)
     books = load_books(from_date)
     if not books:
@@ -312,7 +339,7 @@ def main():
     one = bo._ist(bo.cached_intraday(d0 - dt.timedelta(days=2), d1 + dt.timedelta(days=1), "1"))
     nifty_hl = {ts.to_pydatetime(): (h, l) for ts, h, l in zip(one["ts"], one["high"], one["low"])}
 
-    if len(sys.argv) > 2 and sys.argv[2] == "mfe" or (len(sys.argv) > 1 and sys.argv[1] == "mfe"):
+    if "mfe" in sys.argv[1:] or "trail" in sys.argv[1:]:
         return mfe_report(df15, books, nifty_hl)
     res = []
     for basis in ("premium", "nifty"):
