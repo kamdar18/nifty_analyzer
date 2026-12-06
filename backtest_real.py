@@ -105,6 +105,8 @@ def run_trade(side, entry_ts, sig_row, book, nifty_hl, find_exp, basis, slip, tg
 
     atr_risk = v1.ATR_SL_MULT * float(sig_row.atr14)
     sl_p = max(model(spot - side * atr_risk, T0), buy * (1 - SL_CAP / 100))
+    if tgt is not None and len(tgt) > 2:      # scalp: nanu fixed SL (option point)
+        sl_p = buy - tgt[2]
     risk = buy - sl_p
     t1, t2 = buy + RR[0] * risk, buy + RR[1] * risk
 
@@ -268,6 +270,15 @@ def mfe_report(df15, books, nifty_hl):
         print(f"  NIFTY  +{x:>2} point sudhi gayo: {100 * (sl.mfe_nifty >= x).mean():5.1f}% SL trades | "
               f"{100 * (base.mfe_nifty >= x).mean():5.1f}% badha trades")
     res = [summary("haal ni rit (T1 lock->T2)", base)]
+    # SCALP: nano target + nanu SL (option point) - aakho lot
+    for rev in (False, True):
+        for slip in (1.0, 2.5):
+            for tp, slp in ((10, 10), (15, 10), (20, 10), (15, 15), (20, 15), (25, 15), (30, 20)):
+                name = f"scalp_T{tp}_SL{slp}{'_rev' if rev else ''}_slip{slip}"
+                print("Backtest", name, "...", flush=True)
+                t = run(df15, books, nifty_hl, "premium", rev, slip, ("prem", tp, slp))
+                t.to_csv(f"trades_real_{name}.csv", index=False)
+                res.append(summary(name, t))
     for rev in (False, True):
         for slip in (1.0, 2.5):
             for tg in (("prem", 10), ("prem", 15), ("prem", 20), ("prem", 25), ("prem", 30),
