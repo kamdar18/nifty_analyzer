@@ -45,6 +45,15 @@ def now():
     return pt.now_ist()
 
 
+def sleep_to_next_tick():
+    """Dar minute na :35 second e jaago - buying bot (:05) sathe Dhan API ek j second ma na athdaay."""
+    n = now()
+    nxt = n.replace(second=35, microsecond=0)
+    if nxt <= n:
+        nxt += dt.timedelta(minutes=1)
+    time.sleep(max((nxt - n).total_seconds(), 1))
+
+
 def log(msg):
     line = f"{now():%Y-%m-%d %H:%M:%S}  {msg}"
     print(line, flush=True)
@@ -179,7 +188,7 @@ def main():
         return
     log("Straddle paper bot sharu. Koi real order nathi jato.")
     while now().time() < ENTRY_AT:
-        pt.sleep_to_next_minute()
+        sleep_to_next_tick()
     errors = 0
     while True:
         t = now().time()
@@ -211,7 +220,7 @@ def main():
                 f.write(traceback.format_exc() + "\n")
             if errors == 3:
                 telegram(f"NIFTY straddle bot error: {e}")
-        pt.sleep_to_next_minute()
+        sleep_to_next_tick()
 
 
 if __name__ == "__main__":
