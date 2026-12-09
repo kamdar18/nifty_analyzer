@@ -30,10 +30,14 @@ def cost_rs(buy, sell):
     return 40 + sell * LOT_SIZE * 0.001 + (buy + sell) * LOT_SIZE * 0.0005
 
 
-def simulate(book, nday, d, side, entry_ts, sl, tgt, exp_days, last_entry=dt.time(14, 30)):
+def simulate(book, nday, d, side, entry_ts, sl, tgt, exp_days, last_entry=dt.time(14, 30), mode="buy"):
+    """mode buy: signal ni disha nu option BUY (CE signal -> CE buy).
+    mode sell: ulṭu option SELL (CE signal -> PE sell; theta aapna taraf)."""
     if entry_ts.time() > last_entry or entry_ts not in nday.index:
         return None
     opt = "ce" if side == 1 else "pe"
+    if mode == "sell":
+        opt = "pe" if side == 1 else "ce"
     spot0 = float(nday.loc[entry_ts, "open"])
     k = round(spot0 / STEP) * STEP
     t1 = dt.datetime.combine(d, EXIT_AT)
@@ -42,7 +46,7 @@ def simulate(book, nday, d, side, entry_ts, sl, tgt, exp_days, last_entry=dt.tim
     ser = leg_series(book, opt, k, entry_ts, t1, sp, T0)
     if ser is None or ser.close.isna().all():
         return None
-    buy = float(ser.open.iloc[0]) + SLIP
+    first = float(ser.open.iloc[0])
     why, exit_ts = "EOD", None
     for ts, b in nday.loc[entry_ts:t1].iterrows():
         if side == 1:
@@ -63,11 +67,17 @@ def simulate(book, nday, d, side, entry_ts, sl, tgt, exp_days, last_entry=dt.tim
     px = ser.close.loc[:exit_ts].dropna()
     if px.empty:
         return None
-    sell = max(float(px.iloc[-1]) - SLIP, 0.05)
+    last = float(px.iloc[-1])
+    if mode == "sell":
+        sell, buy = first - SLIP, last + SLIP
+    else:
+        buy, sell = first + SLIP, max(last - SLIP, 0.05)
     net = (sell - buy) * LOT_SIZE - cost_rs(buy, sell)
+    spot_x = float(nday.loc[exit_ts, "close"])
+    pts = side * (spot_x - spot0) - 2.0   # NIFTY futures jevu: 2 point kharch
     return {"date": d, "entry": entry_ts, "exit": exit_ts, "side": "CE" if side == 1 else "PE",
             "strike": k, "buy": round(buy, 2), "sell": round(sell, 2), "nifty_risk": round(abs(spot0 - sl), 1),
-            "why": why, "net_rs_1lot": round(net)}
+            "why": why, "net_rs_1lot": round(net), "nifty_pts": round(pts, 1)}
 
 
 def first_break(nday, start, hi, lo):
@@ -154,7 +164,7 @@ def run(name, cfg, books, nifty, exp_days):
             tgt = sig[3]
         else:
             sl, tgt = levels(side, ep, sl, cfg.get("R"), cfg.get("max_risk"))
-        r = simulate(books[d], nd, d, side, ets, sl, tgt, exp_days[d])
+        r = simulate(books[d], nd, d, side, ets, sl, tgt, exp_days[d], mode=cfg.get("mode", "buy"))
         if r:
             rows.append(r)
     return pd.DataFrame(rows)
@@ -179,7 +189,9 @@ def summary(name, t):
             "avg_loss": int(p[p <= 0].mean()) if (p <= 0).any() else 0,
             "total_Rs": int(p.sum()), "PF": pf(p), "PF_varsh1": pf(first), "PF_varsh2": pf(second),
             "max_DD": int((eq - eq.cummax()).min()), "Rs/mahino": int(m.mean()),
-            "+mahina": f"{(m > 0).sum()}/{len(m)}"}
+            "+mahina": f"{(m > 0).sum()}/{len(m)}",
+            "PF_pts": pf(t.nifty_pts), "pts_v1": pf(t.nifty_pts[pd.to_datetime(t.date) < split]),
+            "pts_v2": pf(t.nifty_pts[pd.to_datetime(t.date) >= split])}
 
 
 SETUPS = {
@@ -197,6 +209,8 @@ SETUPS = {
     "GAPFADE_0.5_fill": dict(kind="GAPFADE", gap=0.5, fill=True, max_risk=100),
     "GAPFADE_0.3_R1":  dict(kind="GAPFADE", gap=0.3, R=1, max_risk=80),
 }
+for _n in ["ORB15_R1", "ORB15_EOD", "ORB30_R2", "PDHL_R2", "GAPGO_0.3_R2", "GAPFADE_0.3_R1"]:
+    SETUPS["SELL_" + _n] = dict(SETUPS[_n], mode="sell")
 
 
 def main():
@@ -230,7 +244,10 @@ def main():
     print(f"NAVA ENTRY - SACHA OPTION BHAV (ATM buy)  {days[0]} -> {days[-1]}  slip {SLIP}/baaju + charges")
     print("PF_varsh1 = Dec-2024..Nov-2025, PF_varsh2 = Dec-2025..Dec-2026 (banne 1.2+ hoy to j bharoso)")
     print("=" * 130)
-    print(pd.DataFrame(res).to_string(index=False))
+    out = pd.DataFrame(res)
+    print(out.drop(columns=["PF_pts", "pts_v1", "pts_v2"], errors="ignore").to_string(index=False))
+    print("\nDISHA SACHI CHHE? - NIFTY points ma (futures jevu, 2 pt kharch). PF_pts 1.2+ = entry ma dam chhe")
+    print(out[["setup", "trades", "PF", "PF_pts", "pts_v1", "pts_v2"]].to_string(index=False))
 
 
 if __name__ == "__main__":
