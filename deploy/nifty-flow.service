@@ -1,0 +1,13 @@
+[Unit]
+Description=NIFTY footprint (order flow) PAPER bot + data recorder
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/nifty_analyzer
+ExecStart=/opt/nifty_analyzer/venv/bin/python /opt/nifty_analyzer/orderflow_bot.py
+Restart=on-failure
+RestartSec=30
+RuntimeMaxSec=25200

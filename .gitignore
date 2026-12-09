@@ -29,3 +29,11 @@ fetch_opt.log
 paper_sell_trades.csv
 paper_sell_log.txt
 paper_sell_state.json
+
+orderflow_data/
+orderflow_bars/
+paper_flow_*
+cache_scrip_master.csv
+opt_hist_*/
+trades_straddle_*.csv
+trades_entry_*.csv

@@ -3,3 +3,4 @@ pandas
 numpy
 pyotp
 cryptography
+websocket-client
