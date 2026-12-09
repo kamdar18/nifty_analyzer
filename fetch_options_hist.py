@@ -6,6 +6,8 @@ pehlethi save chhe e skip thashe.
 
 Server par (background ma, aashre 30-45 minute 2 varsh mate):
   nohup venv/bin/python fetch_options_hist.py 2 > fetch_opt.log 2>&1 &
+Bija index:  nohup venv/bin/python fetch_options_hist.py 2 SENSEX > fetch_sensex.log 2>&1 &
+             nohup venv/bin/python fetch_options_hist.py 2 BANKNIFTY > fetch_bn.log 2>&1 &
   tail -f fetch_opt.log
 """
 import datetime as dt
@@ -22,9 +24,12 @@ import dhan_token
 dhan_token.generate_token(notify_on_fail=False)
 import nifty_analyzer as v1
 import backtest_options as bo
+from indices import INDEX, make_finder
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.join(HERE, "opt_hist")
+NAME = (sys.argv[2] if len(sys.argv) > 2 else "NIFTY").upper()
+IX = INDEX[NAME]
+OUT = os.path.join(HERE, IX["dir"])
 os.makedirs(OUT, exist_ok=True)
 RELS = ["ATM-3", "ATM-2", "ATM-1", "ATM", "ATM+1", "ATM+2", "ATM+3"]
 FIELDS = ["open", "high", "low", "close", "iv", "volume", "oi", "spot", "strike"]
@@ -57,8 +62,8 @@ def fetch_day(d, expiry_code):
     rows = []
     for opt, typ in (("ce", "CALL"), ("pe", "PUT")):
         for rel in RELS:
-            body = {"exchangeSegment": "NSE_FNO", "interval": "1", "securityId": int(v1.NIFTY_SECURITY_ID),
-                    "instrument": "OPTIDX", "expiryFlag": "WEEK", "expiryCode": expiry_code,
+            body = {"exchangeSegment": IX["seg"], "interval": "1", "securityId": IX["sid"],
+                    "instrument": "OPTIDX", "expiryFlag": IX["flag"], "expiryCode": expiry_code,
                     "strike": rel, "drvOptionType": typ, "requiredData": FIELDS,
                     "fromDate": d.isoformat(), "toDate": (d + dt.timedelta(days=1)).isoformat()}
             js = call(body)
@@ -77,10 +82,10 @@ def main():
     years = float(sys.argv[1]) if len(sys.argv) > 1 else 2
     today = dt.date.today()
     start = today - dt.timedelta(days=int(365 * years))
-    daily = bo._ist(bo._hist(v1.NIFTY_SECURITY_ID, start - dt.timedelta(days=10), today))
-    days = sorted(d for d in set(daily["date"]) if d >= start)
-    find_exp = bo.make_expiry_finder(days)
-    print(f"{len(days)} trading divas, {start} -> {today}", flush=True)
+    daily = bo._ist(bo._hist(str(IX["sid"]), start - dt.timedelta(days=10), today))
+    days = sorted(d for d in set(daily["date"]) if d >= start and d < today)
+    find_exp = make_finder(NAME, days + [today + dt.timedelta(days=k) for k in range(1, 40)])
+    print(f"{NAME}: {len(days)} trading divas, {start} -> {today}  -> {IX['dir']}/", flush=True)
     t0 = time.time()
     for n, d in enumerate(days, 1):
         fn = os.path.join(OUT, f"{d}.pkl")

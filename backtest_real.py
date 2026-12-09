@@ -38,9 +38,9 @@ STT_PCT = 0.10
 
 
 # ------------------------------------------------------------------ data
-def load_books(from_date):
+def load_books(from_date, opt_dir=None):
     books = {}
-    for fn in sorted(glob.glob(os.path.join(OPT_DIR, "*.pkl"))):
+    for fn in sorted(glob.glob(os.path.join(opt_dir or OPT_DIR, "*.pkl"))):
         d = dt.date.fromisoformat(os.path.basename(fn)[:10])
         if d < from_date:
             continue
