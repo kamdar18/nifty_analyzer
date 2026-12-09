@@ -8,6 +8,8 @@ Rules:
   * Dar leg nu SL: e leg no bhav vechela bhav thi 50% vadhe tyare e leg kharidi ne bandh
   * Baaki je leg chalu hoy e 15:15 e bandh
   * Divas ma ek j vaar
+  * GAP FILTER: savare NIFTY no open kaal na close thi 0.5% thi vadhu door hoy to aaje straddle NAHI
+    (backtest: gap<0.5% divas j -> PF 1.58, banne varsh 1.26 / 2.21; 0.5-1% gap divas PF 0.63)
 
 Files: paper_sell_trades.csv, paper_sell_log.txt, paper_sell_state.json
 Margin (real ma): hedge vagar 1 lot straddle ~ Rs.2 lakh+.
@@ -34,6 +36,8 @@ STEP = 50
 BROKER_PER_ORDER = 20.0
 OTHER_PCT = 0.05
 STT_SELL_PCT = 0.10
+GAP_MAX_PCT = 0.5          # aathi motu gap hoy to aaje trade nahi (None = filter bandh)
+SKIP_WEEKDAYS = ()         # dakhla: (3,) = Guruvare trade nahi
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TRADES_CSV = os.path.join(HERE, "paper_sell_trades.csv")
@@ -91,6 +95,22 @@ def quote(chain, k, opt):
     bid = o.get("top_bid_price") or ltp
     ask = o.get("top_ask_price") or ltp
     return ltp, bid, ask
+
+
+def gap_pct():
+    """Aaj no open vs kaal no close (%), NIFTY 1-min data thi."""
+    import nifty_analyzer as v1
+    to_d = now().date()
+    body = {"securityId": v1.NIFTY_SECURITY_ID, "exchangeSegment": "IDX_I", "instrument": "INDEX",
+            "interval": "1", "fromDate": f"{to_d - dt.timedelta(days=7)} 09:15:00", "toDate": f"{to_d} 15:30:00"}
+    df = v1._to_df(pt.post("/charts/intraday", body))
+    df["ts"] = df["time"] + dt.timedelta(hours=5, minutes=30)
+    today = df[df.ts.dt.date == to_d]
+    prev = df[df.ts.dt.date < to_d]
+    if today.empty or prev.empty:
+        return None
+    pc, op = float(prev.close.iloc[-1]), float(today.open.iloc[0])
+    return (op - pc) / pc * 100
 
 
 def open_straddle(st):
@@ -201,6 +221,23 @@ def main():
             return
         try:
             if not st.get("legs"):
+                if now().weekday() in SKIP_WEEKDAYS:
+                    log("Aaje skip divas (weekday filter) - straddle nahi.")
+                    telegram("NIFTY straddle: aaje skip divas (weekday filter) - trade nahi.")
+                    st["done"] = True
+                    save(st)
+                    return
+                if GAP_MAX_PCT is not None and "gap" not in st:
+                    g = gap_pct()
+                    st["gap"] = g
+                    save(st)
+                    if g is not None and abs(g) > GAP_MAX_PCT:
+                        msg = f"NIFTY straddle: aaje gap {g:+.2f}% (> {GAP_MAX_PCT}%) - trade NAHI (gap filter)."
+                        log(msg)
+                        telegram(msg)
+                        st["done"] = True
+                        save(st)
+                        return
                 if t <= dt.time(10, 0):
                     open_straddle(st)
                 else:
