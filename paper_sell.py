@@ -37,7 +37,7 @@ BROKER_PER_ORDER = 20.0
 OTHER_PCT = 0.05
 STT_SELL_PCT = 0.10
 GAP_MAX_PCT = 0.5          # aathi motu gap hoy to aaje trade nahi (None = filter bandh)
-SKIP_WEEKDAYS = ()         # dakhla: (3,) = Guruvare trade nahi
+SKIP_WEEKDAYS = (3,)       # Guruvare trade nahi (backtest: gap<0.5 + Guru nahi -> PF 1.82, varsh 1.41 / 2.66)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TRADES_CSV = os.path.join(HERE, "paper_sell_trades.csv")
