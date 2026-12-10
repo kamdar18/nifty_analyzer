@@ -41,3 +41,4 @@ orderflow_events/
 momentum_data/
 momentum_curve_best.csv
 trades_sweep_*.csv
+trades_firsthour_*.csv
