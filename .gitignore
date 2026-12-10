@@ -38,3 +38,6 @@ opt_hist_*/
 trades_straddle_*.csv
 trades_entry_*.csv
 orderflow_events/
+momentum_data/
+momentum_curve_best.csv
+trades_sweep_*.csv
