@@ -1,0 +1,9 @@
+[Unit]
+Description=Start SENSEX straddle paper bot Mon-Fri 09:13 IST
+
+[Timer]
+OnCalendar=Mon..Fri 09:13 Asia/Kolkata
+Persistent=false
+
+[Install]
+WantedBy=timers.target

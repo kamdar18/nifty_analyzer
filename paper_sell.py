@@ -1,5 +1,8 @@
 """
-NIFTY OPTION SELLING - PAPER BOT (Short Straddle) - AUTOMATIC. KOI REAL ORDER NATHI JATO.
+NIFTY / SENSEX OPTION SELLING - PAPER BOT (Short Straddle) - AUTOMATIC. KOI REAL ORDER NATHI JATO.
+Chalavo: paper_sell.py (NIFTY)   |   paper_sell.py SENSEX
+SENSEX backtest (2 varsh, filter vagar): 920_leg50 -> PF 1.40 (varsh 1.52 / 1.29), Rs.7,106/mahino (1 lot = 20).
+SENSEX ma NIFTY na gap/Guruvar filter kaam nathi karta -> SENSEX ma filter BANDH.
 
 Backtest (sacha option bhav, 2 varsh): STRADDLE_920_leg50 -> +Rs.1.44 lakh / 1 lot, PF 1.30, 17/25 mahina nafa.
 
@@ -16,6 +19,7 @@ Margin (real ma): hedge vagar 1 lot straddle ~ Rs.2 lakh+.
 """
 import csv
 import json
+import sys
 import os
 import time
 import datetime as dt
@@ -26,23 +30,29 @@ load_env()
 
 import dhan_token
 import paper_trade as pt          # Dhan API helper (post, fetch_chain, token refresh)
-from nifty_options import LOT_SIZE
+from indices import INDEX
+
+NAME = (sys.argv[1] if len(sys.argv) > 1 else "NIFTY").upper()
+IX = INDEX[NAME]
+LOT_SIZE = IX["lot"]
+STEP = IX["step"]
+SUFFIX = "" if NAME == "NIFTY" else f"_{NAME.lower()}"
+TICK_SEC = 35 if NAME == "NIFTY" else 50     # bija bot sathe Dhan API ek j second ma na athdaay
 
 ENTRY_AT = dt.time(9, 20)
 EXIT_AT = dt.time(15, 15)
 END_AT = dt.time(15, 31)
 LEG_SL_PCT = 50.0
-STEP = 50
 BROKER_PER_ORDER = 20.0
 OTHER_PCT = 0.05
 STT_SELL_PCT = 0.10
-GAP_MAX_PCT = 0.5          # aathi motu gap hoy to aaje trade nahi (None = filter bandh)
-SKIP_WEEKDAYS = (3,)       # Guruvare trade nahi (backtest: gap<0.5 + Guru nahi -> PF 1.82, varsh 1.41 / 2.66)
+GAP_MAX_PCT = 0.5 if NAME == "NIFTY" else None   # aathi motu gap hoy to aaje trade nahi (None = filter bandh)
+SKIP_WEEKDAYS = (3,) if NAME == "NIFTY" else ()       # Guruvare trade nahi (backtest: gap<0.5 + Guru nahi -> PF 1.82, varsh 1.41 / 2.66)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-TRADES_CSV = os.path.join(HERE, "paper_sell_trades.csv")
-LOG_TXT = os.path.join(HERE, "paper_sell_log.txt")
-STATE_JSON = os.path.join(HERE, "paper_sell_state.json")
+TRADES_CSV = os.path.join(HERE, f"paper_sell{SUFFIX}_trades.csv")
+LOG_TXT = os.path.join(HERE, f"paper_sell{SUFFIX}_log.txt")
+STATE_JSON = os.path.join(HERE, f"paper_sell{SUFFIX}_state.json")
 
 
 def now():
@@ -52,7 +62,7 @@ def now():
 def sleep_to_next_tick():
     """Dar minute na :35 second e jaago - buying bot (:05) sathe Dhan API ek j second ma na athdaay."""
     n = now()
-    nxt = n.replace(second=35, microsecond=0)
+    nxt = n.replace(second=TICK_SEC, microsecond=0)
     if nxt <= n:
         nxt += dt.timedelta(minutes=1)
     time.sleep(max((nxt - n).total_seconds(), 1))
@@ -81,12 +91,16 @@ def load():
 
 def pick_expiry():
     js = pt.post("/optionchain/expirylist",
-                 {"UnderlyingScrip": int(pt.v1.NIFTY_SECURITY_ID), "UnderlyingSeg": "IDX_I"})
+                 {"UnderlyingScrip": IX["sid"], "UnderlyingSeg": "IDX_I"})
     today = now().date()
     exps = sorted(e for e in js["data"] if dt.date.fromisoformat(e) >= today)
     if exps and dt.date.fromisoformat(exps[0]) == today and len(exps) > 1:
         return exps[1]                    # expiry na divase aagli expiry (backtest mujab)
     return exps[0]
+
+
+def fetch_chain(expiry):
+    return pt.post("/optionchain", {"UnderlyingScrip": IX["sid"], "UnderlyingSeg": "IDX_I", "Expiry": expiry})["data"]
 
 
 def quote(chain, k, opt):
@@ -116,7 +130,7 @@ def gap_pct():
 def open_straddle(st):
     expiry = pick_expiry()
     time.sleep(3)
-    chain = pt.fetch_chain(expiry)
+    chain = fetch_chain(expiry)
     spot = chain["last_price"]
     atm = round(spot / STEP) * STEP
     legs = []
@@ -130,10 +144,10 @@ def open_straddle(st):
     st.update(legs=legs, expiry=expiry, spot0=spot, entry_time=str(now())[:19])
     save(st)
     credit = sum(l["sell"] for l in legs)
-    msg = (f"STRADDLE SELL (paper) NIFTY {expiry} {atm}\n"
+    msg = (f"STRADDLE SELL (paper) {NAME} {expiry} {atm}\n"
            f"CE vechyo {legs[0]['sell']:.2f} (SL {legs[0]['sl']:.2f})\n"
            f"PE vechyo {legs[1]['sell']:.2f} (SL {legs[1]['sl']:.2f})\n"
-           f"Kul credit {credit:.2f} = Rs.{credit * LOT_SIZE:,.0f} (1 lot) | NIFTY {spot:.1f}")
+           f"Kul credit {credit:.2f} = Rs.{credit * LOT_SIZE:,.0f} (1 lot) | {NAME} {spot:.1f}")
     telegram(msg)
     log(msg.replace("\n", " | "))
 
@@ -143,7 +157,7 @@ def leg_pnl(l):
 
 
 def manage(st):
-    chain = pt.fetch_chain(st["expiry"])
+    chain = fetch_chain(st["expiry"])
     t = now().time()
     for l in st["legs"]:
         if not l["open"]:
@@ -157,7 +171,7 @@ def manage(st):
             save(st)
             msg = (f"LEG SL {l['opt'].upper()} {l['strike']}: kharidyo {buy_px:.2f} (vechyo {l['sell']:.2f}) "
                    f"-> Rs.{leg_pnl(l):,.0f}")
-            telegram("NIFTY straddle: " + msg)
+            telegram(f"{NAME} straddle: " + msg)
             log(msg)
         elif t >= EXIT_AT:
             l.update(open=False, exit=round(buy_px, 2), why="EOD")
@@ -188,7 +202,7 @@ def finish(st):
     save(st)
     import pandas as pd
     t = pd.read_csv(TRADES_CSV)
-    msg = (f"STRADDLE puro. Aaj nu paper P&L (1 lot, charges baad): Rs.{net:,}\n"
+    msg = (f"{NAME} STRADDLE puro. Aaj nu paper P&L (1 lot, charges baad): Rs.{net:,}\n"
            f"CE {legs[0]['sell']:.2f}->{legs[0]['exit']:.2f} ({legs[0]['why']}) | "
            f"PE {legs[1]['sell']:.2f}->{legs[1]['exit']:.2f} ({legs[1]['why']})\n"
            f"Sharu thi: {len(t)} divas | Rs.{t.net_rs_1lot.sum():,} | win {100 * (t.net_rs_1lot > 0).mean():.0f}%")
@@ -206,7 +220,7 @@ def main():
     if st.get("done"):
         log("Aaj no straddle puro thai gayo chhe.")
         return
-    log("Straddle paper bot sharu. Koi real order nathi jato.")
+    log(f"{NAME} straddle paper bot sharu. Koi real order nathi jato.")
     while now().time() < ENTRY_AT:
         sleep_to_next_tick()
     errors = 0
@@ -223,7 +237,7 @@ def main():
             if not st.get("legs"):
                 if now().weekday() in SKIP_WEEKDAYS:
                     log("Aaje skip divas (weekday filter) - straddle nahi.")
-                    telegram("NIFTY straddle: aaje skip divas (weekday filter) - trade nahi.")
+                    telegram(f"{NAME} straddle: aaje skip divas (weekday filter) - trade nahi.")
                     st["done"] = True
                     save(st)
                     return
@@ -232,7 +246,7 @@ def main():
                     st["gap"] = g
                     save(st)
                     if g is not None and abs(g) > GAP_MAX_PCT:
-                        msg = f"NIFTY straddle: aaje gap {g:+.2f}% (> {GAP_MAX_PCT}%) - trade NAHI (gap filter)."
+                        msg = f"{NAME} straddle: aaje gap {g:+.2f}% (> {GAP_MAX_PCT}%) - trade NAHI (gap filter)."
                         log(msg)
                         telegram(msg)
                         st["done"] = True
@@ -256,7 +270,7 @@ def main():
             with open(LOG_TXT, "a") as f:
                 f.write(traceback.format_exc() + "\n")
             if errors == 3:
-                telegram(f"NIFTY straddle bot error: {e}")
+                telegram(f"{NAME} straddle bot error: {e}")
         sleep_to_next_tick()
 
 
