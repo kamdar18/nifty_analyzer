@@ -13,6 +13,10 @@ Shu kare:
      SL = signal candle na low/high thi 3 point bahar (max 30 point), Target = 2R, 15:15 e exit.
      Divas ma max 4 trade, ek vakhte ek j. Entry 9:30 - 14:45.
 
+  4) ICEBERG / CHHUPI DIVAL (video "DeepDOM"): ek j bhav par bahu volume trade thay, pan dekhati quantity
+     nani j rahe (vaaramvaar bharay) ane bhav e level todi na shake -> chhupo moto order. Telegram alert +
+     orderflow_events/ ma nondh. Dival TUTE to pan alert. (Haal FAKT nondh - trade nahi; pachhi data thi test.)
+
 NOTE: Dhan feed tick-by-tick nathi (snapshot) - kharidi/vechaan ANDAAJ thi (bhav ask par = kharidi, bid par = vechaan).
 Files: orderflow_data/, orderflow_bars/, paper_flow_trades.csv, paper_flow_log.txt
 """
@@ -38,6 +42,7 @@ from nifty_options import LOT_SIZE
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(HERE, "orderflow_data")
 BARS_DIR = os.path.join(HERE, "orderflow_bars")
+EVENTS_DIR = os.path.join(HERE, "orderflow_events")
 TRADES_CSV = os.path.join(HERE, "paper_flow_trades.csv")
 LOG_TXT = os.path.join(HERE, "paper_flow_log.txt")
 SCRIP_CSV = os.path.join(HERE, "cache_scrip_master.csv")
@@ -55,7 +60,11 @@ SL_BUF, MAX_RISK, MIN_RISK, RR = 3.0, 30.0, 8.0, 2.0
 STEP = 50
 SLIP = 1.0
 
-for d in (DATA_DIR, BARS_DIR):
+ICE_MULT = 5.0           # trade thayelu >= 5 x sauthi vadhu dekhatu = chhupo order
+ICE_MIN = 65 * 40        # ochha ma ochha 40 lot trade thay
+ICE_HOLD_SEC = 20        # level ochha ma ochha 20 sec take
+
+for d in (DATA_DIR, BARS_DIR, EVENTS_DIR):
     os.makedirs(d, exist_ok=True)
 
 
@@ -105,6 +114,8 @@ class Flow:
         self.last_pkt = 0.0
         self.rows = []
         self.fh = None
+        self.events = []
+        self.ice = {"ask": None, "bid": None}    # {"px","traded","maxvis","t0","alerted"}
 
     def bar_start(self, t):
         m = (t.minute // BAR_MIN) * BAR_MIN
@@ -140,6 +151,9 @@ class Flow:
                         s = self.side
                     self.side = s or self.side
                     self.add(t, ltp, dv, s)
+                    self.track_ice(t, s, dv, ltp, pb, pa, bid, ask, bq, aq)
+                else:
+                    self.track_ice(t, 0, 0, ltp, pb, pa, bid, ask, bq, aq)
             self.prev = (vol, ltp, bid, ask)
             self.ltp = ltp
 
@@ -159,6 +173,46 @@ class Flow:
         elif s < 0:
             b["sell"] += dv
             b["lv"][lvl][1] += dv
+
+    def track_ice(self, t, s, dv, ltp, pb, pa, bid, ask, bq, aq):
+        """Best ask par kharidi chale ane ask e j bhav par rahe = upar chhupo SELLER. Bid par ulṭu."""
+        for side, lvl_prev, lvl_now, vis, hit in (("ask", pa, ask, aq, s == 1 and pa > 0 and ltp >= pa),
+                                                  ("bid", pb, bid, bq, s == -1 and pb > 0 and ltp <= pb)):
+            st = self.ice[side]
+            if st is not None and lvl_now != st["px"]:
+                self.end_ice(t, side, st, lvl_now)
+                st = self.ice[side] = None
+            if hit and lvl_now == lvl_prev and lvl_now > 0:
+                if st is None:
+                    st = self.ice[side] = {"px": lvl_now, "traded": 0, "maxvis": 0, "t0": t, "alerted": False}
+                st["traded"] += dv
+            if st is not None:
+                st["maxvis"] = max(st["maxvis"], vis)
+                held = (t - st["t0"]).total_seconds()
+                if (not st["alerted"] and st["traded"] >= ICE_MIN and st["traded"] >= ICE_MULT * max(st["maxvis"], 1)
+                        and held >= ICE_HOLD_SEC):
+                    st["alerted"] = True
+                    who = "SELLER (upar dival)" if side == "ask" else "BUYER (niche dival)"
+                    self.events.append({"time": f"{t:%H:%M:%S}", "event": "ICEBERG", "side": side, "px": st["px"],
+                                        "traded": st["traded"], "visible_max": st["maxvis"], "held_sec": int(held),
+                                        "msg": f"ICEBERG {who} @ {st['px']:.2f}: trade {st['traded']} vs dekhatu max "
+                                               f"{st['maxvis']} ({int(held)} sec take chhe)"})
+
+    def end_ice(self, t, side, st, lvl_now):
+        if not st["alerted"]:
+            return
+        broke = (side == "ask" and lvl_now > st["px"]) or (side == "bid" and 0 < lvl_now < st["px"])
+        ev = "DIVAL TUTI" if broke else "DIVAL TAKI (bhav paachho gayo)"
+        arrow = ("UPAR" if side == "ask" else "NICHE") if broke else ("NICHE" if side == "ask" else "UPAR")
+        self.events.append({"time": f"{t:%H:%M:%S}", "event": "BROKEN" if broke else "HELD", "side": side,
+                            "px": st["px"], "traded": st["traded"], "visible_max": st["maxvis"],
+                            "held_sec": int((t - st["t0"]).total_seconds()),
+                            "msg": f"{ev} @ {st['px']:.2f} -> bhav {arrow} ({st['traded']} trade pachhi)"})
+
+    def pop_events(self):
+        with self.lock:
+            ev, self.events = self.events, []
+        return ev
 
     def flush(self):
         with self.lock:
@@ -232,6 +286,16 @@ def save_bar(b, sig, why):
             w.writerow(["time", "open", "high", "low", "close", "buy", "sell", "delta", "levels", "signal", "why"])
         w.writerow([f"{b['t']:%H:%M}", b["o"], b["h"], b["l"], b["c"], b["buy"], b["sell"], b["buy"] - b["sell"],
                     json.dumps({k: v for k, v in sorted(b["lv"].items())}), sig or "", why])
+
+
+def save_event(ev):
+    fn = os.path.join(EVENTS_DIR, f"{now().date()}.csv")
+    new = not os.path.exists(fn)
+    with open(fn, "a", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["time", "event", "side", "px", "traded", "visible_max", "held_sec", "msg"])
+        if new:
+            w.writeheader()
+        w.writerow(ev)
 
 
 # ------------------------------------------------------------------ option bhav (paper)
@@ -338,6 +402,11 @@ def main():
             elif time.time() - FLOW.last_pkt < 60:
                 warned = False
         try:
+            for ev in FLOW.pop_events():
+                save_event(ev)
+                log(ev["msg"])
+                telegram(f"FOOTPRINT nondh (trade nahi): {ev['msg']}\nFUT {FLOW.ltp}",
+                         key=f"ice_{ev['side']}_{ev['event']}", every_sec=300)
             for b in FLOW.pop_closed():
                 sig, why = signal(b, hist)
                 save_bar(b, sig, why)
