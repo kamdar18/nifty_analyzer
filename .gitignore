@@ -43,3 +43,7 @@ momentum_curve_best.csv
 trades_sweep_*.csv
 trades_firsthour_*.csv
 paper_sell_*
+nifty_data_*.xlsx
+nifty_1min_*.xlsx
+nifty_opt_1min_*.xlsx
+nifty_data_*_csv.zip
