@@ -5,3 +5,4 @@ pyotp
 cryptography
 websocket-client
 openpyxl
+xlsxwriter
